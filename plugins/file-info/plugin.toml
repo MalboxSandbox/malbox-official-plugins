@@ -1,0 +1,13 @@
+[plugin]
+name = "file-info"
+version = "0.1.0"
+description = "Extracts basic file metadata, hashes, and magic type identification"
+authors = ["Malbox Team"]
+type = "host"
+
+[runtime]
+state = "persistent"
+execution = "parallel"
+
+[routing]
+stage = "static"

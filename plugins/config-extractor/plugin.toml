@@ -1,0 +1,28 @@
+[plugin]
+name = "config-extractor"
+version = "0.1.0"
+description = "Extracts malware configurations with MACO, MWCP and CAPE parsers (configextractor-py)"
+authors = ["Malbox Team"]
+type = "host"
+binary = "main.py"
+# [runtime.python] needs plugin API 1.1.
+api = "3.0"
+
+[runtime]
+# Loading parsers is slow: load them once and keep the process.
+state = "persistent"
+# Every task forks one process per matching parser.
+execution = "sequential"
+
+# malbox creates .venv with uv at install time (SDK + requirements.txt) and
+# runs main.py with its interpreter. maco needs Python 3.11; configextractor-py
+# and maco still call importlib's load_module, which Python 3.15 removed.
+[runtime.python]
+requirements = "requirements.txt"
+requires_python = ">=3.11,<3.15"
+
+[routing]
+stage = "static"
+accepts = "executable/.*|installer/.*|java/jar|android/apk|code/.*|text/plain|unknown"
+# Must exceed PARSER_TIMEOUT in main.py.
+timeout = 120

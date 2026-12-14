@@ -1,0 +1,30 @@
+# Packages every plugin the way a release would, without publishing.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: [file-info, yara-scanner, exec-checker, urlhaus, config-extractor]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: MalboxSandbox/malbox/.github/actions/setup-malbox@dev
+
+      - name: Package
+        env:
+          SQLX_OFFLINE: "true"
+          PLUGIN: ${{ matrix.plugin }}
+        run: |
+          nix develop ./.malbox-src#backend --command malbox daemon plugin package \
+            "plugins/$PLUGIN" --out "$RUNNER_TEMP/dist"

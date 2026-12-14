@@ -1,0 +1,13 @@
+[package]
+name = "file-info"
+version = "0.1.0"
+edition = "2024"
+description = "Extracts basic file metadata, hashes, and magic type identification"
+authors = ["Malbox Team"]
+publish = false
+
+[dependencies]
+malbox-plugin-sdk = { git = "https://github.com/MalboxSandbox/malbox", branch = "dev", features = ["host"] }
+hex = "0.4"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }

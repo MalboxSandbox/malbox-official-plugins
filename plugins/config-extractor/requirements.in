@@ -1,0 +1,5 @@
+# Installed into the plugin's .venv by `malbox daemon plugin install` ([runtime.python]).
+# Compile requirements.txt from it with:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.11 -o requirements.txt
+configextractor-py==1.2.1
+maco==1.4.0

@@ -1,0 +1,33 @@
+# Releases one plugin per tag: pushing `<name>-v<version>` packages
+# plugins/<name> with the shared malbox release workflow, which publishes the
+# release and asks the official registry to list it.
+name: Release
+
+on:
+  push:
+    tags: ['*-v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      plugin: ${{ steps.plugin.outputs.plugin }}
+    steps:
+      - id: plugin
+        run: echo "plugin=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: MalboxSandbox/malbox/.github/workflows/plugin-release.yml@dev
+    with:
+      plugin-path: plugins/${{ needs.plan.outputs.plugin }}
+      tag: ${{ github.ref_name }}
+    secrets:
+      registry-token: ${{ secrets.REGISTRY_DISPATCH_TOKEN }}
