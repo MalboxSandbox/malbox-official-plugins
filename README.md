@@ -10,6 +10,10 @@ The plugins maintained by the Malbox team, listed in the
 | [`exec-checker`](plugins/exec-checker) | guest (Rust) | Checks that the sample runs in the guest |
 | [`urlhaus`](plugins/urlhaus) | host (WASM) | Looks the domains, addresses and URLs other plugins found up on URLhaus |
 | [`config-extractor`](plugins/config-extractor) | host (Python) | Extracts malware configurations with MACO, MWCP and CAPE parsers |
+| [`rustinel`](plugins/rustinel) | guest (Rust, Windows) | Records the detonation's ETW telemetry with Rustinel |
+| [`hollows-hunter`](plugins/hollows-hunter) | guest (Rust, Windows) | Dumps unpacked and injected payloads of the sample's processes with HollowsHunter |
+| [`cape-monitor`](plugins/cape-monitor) | guest (Rust, Windows) | Injects CAPEv2's capemon into the sample and collects its API logs, payloads and dropped files |
+| [`behaviour-detector`](plugins/behaviour-detector) | host (Rust) | Runs SigmaHQ and Malbox sequence rules over `rustinel` and `cape-monitor` recordings |
 
 Install them with `malbox daemon plugin install <name>`, or from the web
 marketplace.
@@ -18,12 +22,20 @@ marketplace.
 
 ```
 plugins/<name>/plugin.toml   one directory per plugin
+crates/<name>/               Rust crates shared by several plugins
 ```
 
 Each Rust plugin is its own Cargo package with a committed `Cargo.lock`; the
 Malbox SDKs are git dependencies on `MalboxSandbox/malbox` (branch `dev`). The
 Python plugin pins its requirements with hashes: edit `requirements.in`, then
 regenerate `requirements.txt` with the command in its header.
+
+The Windows collectors run third-party tools, pinned in each plugin's
+`assets.lock` by URL and SHA-256. Building or packaging the plugin downloads
+them into its `assets/` directory; nothing needs to be fetched by hand. Their
+guest prerequisites are installed by the `rustinel-guest.yml` and
+`cape-guest.yml` playbooks in `MalboxSandbox/malbox`. `cape-monitor` ships
+CAPEv2's analyzer and capemon, which are GPL-3.0 licensed.
 
 ## Building locally
 
