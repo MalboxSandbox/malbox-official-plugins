@@ -52,10 +52,11 @@ struct Pending {
 }
 
 pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
-    let meta: Meta = match files.get("malbox.json") {
+    let mut meta: Meta = match files.get("malbox.json") {
         Some(data) => serde_json::from_slice(data).map_err(|e| format!("malbox.json: {e}"))?,
         None => return Err("malbox.json missing from the bundle".into()),
     };
+    meta.tool_paths.extend(intake.tool_paths);
     let mut stats = Stats {
         uploaded_files: files.get("files.json").map_or(0, |data| {
             data.split(|b| *b == b'\n')

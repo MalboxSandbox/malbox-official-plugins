@@ -27,6 +27,9 @@ const INJECTION_APIS: [&str; 10] = [
     "NtMapViewOfSection",
 ];
 
+/// Fields that name the file an event touched.
+const PATH_FIELDS: [&str; 2] = ["TargetFilename", "ImageLoaded"];
+
 /// One process of the sample's set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -59,10 +62,55 @@ impl Scope {
 }
 
 pub fn compute(bundle: &Bundle) -> Scope {
-    match bundle.source {
+    let mut scope = match bundle.source {
         Source::Capemon if !bundle.meta.roots.is_empty() => capemon(bundle),
         Source::Capemon => monitored(&bundle.events),
         Source::Rustinel => rustinel(bundle),
+    };
+    let tools = ToolPaths::new(&bundle.meta);
+    if !tools.is_empty() {
+        for (event, in_scope) in bundle.events.iter().zip(&mut scope.in_scope) {
+            if *in_scope && tools.touches(event) {
+                *in_scope = false;
+            }
+        }
+    }
+    scope
+}
+
+/// The directories of analysis tools (`Meta::tool_paths`): what an injected
+/// monitor does under them inside the sample's process is not the sample's.
+pub struct ToolPaths(Vec<String>);
+
+impl ToolPaths {
+    pub fn new(meta: &Meta) -> Self {
+        Self(
+            meta.tool_paths
+                .iter()
+                .map(|path| {
+                    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+                    path.trim_end_matches(['\\', '/']).to_lowercase()
+                })
+                .filter(|path| !path.is_empty())
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether the event touched a file under one of the directories.
+    pub fn touches(&self, event: &Event) -> bool {
+        PATH_FIELDS.iter().any(|field| {
+            event.text(field).is_some_and(|path| {
+                let path = path.to_lowercase();
+                self.0.iter().any(|tool| {
+                    path.strip_prefix(tool.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
+                })
+            })
+        })
     }
 }
 
@@ -532,6 +580,35 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(scope.members[1].image.as_deref(), Some("C:\\explorer.exe"));
+    }
+
+    #[test]
+    fn events_under_tool_paths_leave_the_scope() {
+        let file =
+            |seq, path: &str| event(seq, Kind::FileEvent, 100, json!({"TargetFilename": path}));
+        let meta = Meta {
+            roots: vec![Root {
+                pid: 100,
+                image: None,
+            }],
+            tool_paths: vec![r"\\?\C:\ncewx2mj\".into(), r"C:\XMQeMW".into()],
+            ..Meta::default()
+        };
+        let events = vec![
+            file(0, r"C:\ncewx2mj\data\yara\capemon.yac"),
+            file(1, r"c:\xmqemw\CAPE\100_1"),
+            file(2, r"C:\XMQeMW"),
+            file(3, r"C:\XMQeMWx\other"), // only a name sharing the prefix
+            event(
+                4,
+                Kind::ImageLoad,
+                100,
+                json!({"ImageLoaded": r"C:\ncewx2mj\dll\AWgQct.dll"}),
+            ),
+            file(5, r"C:\Users\u\payload.dll"),
+        ];
+        let scope = compute(&bundle(meta, events));
+        assert_eq!(scope.in_scope, [false, false, false, true, false, true]);
     }
 
     #[test]

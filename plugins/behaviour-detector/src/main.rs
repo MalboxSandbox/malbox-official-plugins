@@ -24,6 +24,7 @@ use bundle::Collector;
 use event::{Intake, Limits, Note};
 use flate2::{Compression, write::GzEncoder};
 use malbox::prelude::*;
+use serde_json::Value;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::sync::OnceLock;
 
@@ -32,6 +33,8 @@ const MAX_EVENTS_ARTIFACT_BYTES: u64 = 200 << 20;
 /// Each structured result has a separate reservation before keeping events.
 const MAX_JSON_BYTES: usize = 8 << 20;
 const EVENTS_ARTIFACT: &str = "behaviour/events.ndjson.gz";
+/// Task shared data: guest directories of analysis tools (string array).
+const TOOL_PATHS_KEY: &str = "guest_tool_paths";
 
 #[derive(Default)]
 struct Behaviour {
@@ -120,6 +123,15 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
         bundle::wanted,
     );
 
+    // Guest plugins name the directories their tools work in, such as an
+    // injected monitor's, so another collector's view of them is left out.
+    let tool_paths = match ctx.task().shared().get(TOOL_PATHS_KEY) {
+        Some(Value::Array(paths)) => paths
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
     // Events outside the sample's processes are evaluated as they are read
     // and not kept.
     let mut outside_hits = sigma::SigmaMatches::default();
@@ -127,6 +139,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
     let normalized = read.and_then(|(collector, files)| {
         let intake = Intake {
             limits,
+            tool_paths,
             outside: &mut outside,
         };
         match collector {

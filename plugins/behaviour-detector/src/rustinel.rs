@@ -7,7 +7,7 @@ use crate::event::{
     value_u32,
 };
 use crate::routes;
-use crate::scope::RustinelSet;
+use crate::scope::{RustinelSet, ToolPaths};
 use malbox::prelude::CalloutLevel;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -44,10 +44,11 @@ struct Counts {
 }
 
 pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
-    let meta: Meta = match files.get("malbox.json") {
+    let mut meta: Meta = match files.get("malbox.json") {
         Some(data) => serde_json::from_slice(data).map_err(|e| format!("malbox.json: {e}"))?,
         None => return Err("malbox.json missing from the bundle".into()),
     };
+    meta.tool_paths.extend(intake.tool_paths);
     let mut notes = Vec::new();
     let mut stats = Stats {
         limits: intake.limits,
@@ -126,6 +127,7 @@ fn read_lines(
     outside: &mut dyn FnMut(&Event),
 ) {
     let mut set = RustinelSet::new(meta);
+    let tools = ToolPaths::new(meta);
     let mut seq = 0u64;
     let mut last_ts = meta.started_ms().unwrap_or(0);
     for line in data.split(|b| *b == b'\n') {
@@ -173,7 +175,7 @@ fn read_lines(
             fields: Value::Object(fields),
         };
         seq += 1;
-        if !set.observe(&event) {
+        if !set.observe(&event) || tools.touches(&event) {
             stats.dropped += 1;
             outside(&event);
             continue;
@@ -246,20 +248,22 @@ mod tests {
         let ndjson = [
             br#"{"event_time":"2026-12-21T10:00:00.000Z","platform":"windows","category":"Process","event_id":1,"opcode":1,"fields":{"Image":"C:\\a.exe","ProcessId":"200","ParentProcessId":"100"}}"#.as_slice(),
             br#"{"event_time":"2026-12-21T10:00:01.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\other","ProcessId":"300"}}"#,
-            br#"{"event_time":"2026-12-21T10:00:02.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\mine","ProcessId":"200"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:02.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\tool\\x","ProcessId":"200"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:03.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\mine","ProcessId":"200"}}"#,
         ]
         .join(&b'\n');
         let mut outside = Vec::new();
-        let bundle = normalize(
-            &files(&ndjson, None),
-            Intake::test(&mut |e: &Event| outside.push((e.pid, e.seq))),
-        )
-        .unwrap();
+        let mut collect = |e: &Event| outside.push((e.pid, e.seq));
+        let intake = Intake {
+            tool_paths: vec![r"C:\tool".into()],
+            ..Intake::test(&mut collect)
+        };
+        let bundle = normalize(&files(&ndjson, None), intake).unwrap();
         let kept: Vec<_> = bundle.events.iter().map(|e| (e.pid, e.seq)).collect();
-        assert_eq!(kept, [(Some(200), 0), (Some(200), 2)]);
-        assert_eq!(outside, [(Some(300), 1)]);
-        assert_eq!(bundle.stats.dropped, 1);
-        assert_eq!(bundle.total_events(), 3);
+        assert_eq!(kept, [(Some(200), 0), (Some(200), 3)]);
+        assert_eq!(outside, [(Some(300), 1), (Some(200), 2)]);
+        assert_eq!(bundle.stats.dropped, 2);
+        assert_eq!(bundle.total_events(), 4);
     }
 
     #[test]

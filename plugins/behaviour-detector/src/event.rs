@@ -182,6 +182,10 @@ pub struct Meta {
     pub roots: Vec<Root>,
     pub sample_name: Option<String>,
     pub plugin_pids: Vec<u32>,
+    /// Directories of analysis tools in the guest, from `malbox.json` and
+    /// the task's shared `guest_tool_paths`: events under them are the
+    /// tools' doing, not the sample's.
+    pub tool_paths: Vec<String>,
     pub late_attach: bool,
     pub status: Option<String>,
     pub description: Option<String>,
@@ -247,6 +251,9 @@ impl Default for Limits {
 /// What a normaliser is given besides the bundle.
 pub struct Intake<'a> {
     pub limits: Limits,
+    /// Directories of analysis tools named outside the bundle (the task's
+    /// shared `guest_tool_paths`), added to `malbox.json` `tool_paths`.
+    pub tool_paths: Vec<String>,
     /// Sees each event read but not kept because it is not the sample's,
     /// in reading order.
     pub outside: &'a mut dyn FnMut(&Event),
@@ -254,10 +261,11 @@ pub struct Intake<'a> {
 
 #[cfg(test)]
 impl<'a> Intake<'a> {
-    /// Default limits.
+    /// Default limits and no extra tool paths.
     pub(crate) fn test(outside: &'a mut dyn FnMut(&Event)) -> Self {
         Self {
             limits: Limits::default(),
+            tool_paths: Vec::new(),
             outside,
         }
     }
