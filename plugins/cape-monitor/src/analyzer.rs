@@ -52,6 +52,8 @@ pub struct Conf<'a> {
     /// Sample path in the guest.
     pub target: &'a str,
     pub file_name: &'a str,
+    /// Malbox artifact type; `human` checks it before its document handling.
+    pub file_type: &'a str,
     /// Validated extra options (`key=value`).
     pub options: &'a [String],
     pub timeout: u64,
@@ -82,6 +84,7 @@ pub fn render_conf(c: &Conf<'_>) -> String {
          category = file\n\
          target = {target}\n\
          file_name = {file_name}\n\
+         file_type = {file_type}\n\
          package = malbox_attach\n\
          options = {options}\n\
          timeout = {timeout}\n\
@@ -95,6 +98,7 @@ pub fn render_conf(c: &Conf<'_>) -> String {
         port = c.port,
         target = c.target,
         file_name = c.file_name,
+        file_type = c.file_type,
         timeout = c.timeout,
         clock = c.clock,
         upload_max_size = c.upload_max_size,
@@ -212,6 +216,7 @@ mod tests {
             token: "abc",
             target: r"C:\Users\malbox\AppData\Local\Temp\malbox\sample.exe",
             file_name: "sample.exe",
+            file_type: "executable/windows/pe64",
             options: &options,
             timeout: 300,
             clock: "20261221T19:45:00",
@@ -227,6 +232,7 @@ mod tests {
              category = file\n\
              target = C:\\Users\\malbox\\AppData\\Local\\Temp\\malbox\\sample.exe\n\
              file_name = sample.exe\n\
+             file_type = executable/windows/pe64\n\
              package = malbox_attach\n\
              options = malbox_port=8000,malbox_token=abc,procdump=0,unpacker=2\n\
              timeout = 300\n\

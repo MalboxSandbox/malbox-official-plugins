@@ -374,6 +374,9 @@ impl Run {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let file_type = task
+            .config_value("malbox.artifact_type")
+            .unwrap_or_default();
         let clock = Utc::now().format("%Y%m%dT%H:%M:%S").to_string();
         let conf = analyzer::render_conf(&Conf {
             id: job_id,
@@ -382,6 +385,7 @@ impl Run {
             token: &token,
             target: &sample.display().to_string(),
             file_name: &sample_name,
+            file_type,
             options: &options,
             timeout,
             clock: &clock,
