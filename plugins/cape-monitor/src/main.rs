@@ -53,6 +53,9 @@ use status::{FinalStatus, Injection, StatusServer};
 /// CAPEv2 commit the shipped analyzer, loader and capemon come from
 /// (`assets.lock`).
 const CAPE_COMMIT: &str = "358794afa1c664152fb6ad56650b364f584d3134";
+/// Task shared data: guest directories of analysis tools (string array),
+/// read by behaviour-detector.
+const TOOL_PATHS_KEY: &str = "guest_tool_paths";
 /// The analyzer posts its final status here; the address is hard-coded in
 /// `analyzer.py`.
 const STATUS_ADDR: &str = "127.0.0.1:8000";
@@ -619,6 +622,11 @@ impl Run {
             false
         };
         let pushed = plan.push_payloads(ctx)?;
+        // capemon works from inside the sample's processes: other collectors
+        // see its files there as the sample's.
+        let mut tool_paths = vec![self.analyzer_dir.path().display().to_string()];
+        tool_paths.extend(analyzer::results_root(&self.results.join("analysis.log")));
+        ctx.shared_put(TOOL_PATHS_KEY, json!(tool_paths))?;
         let outcome = Outcome {
             status: final_status.status,
             description: final_status.description,
@@ -1213,6 +1221,14 @@ mod tests {
             let payload = messages.next().expect("payload");
             assert_eq!(payload.result_name, "cape/files/b");
             assert_eq!(payload.artifact.expect("payload meta").analyze, slots > 1);
+            let shared = messages.next().expect("shared");
+            assert_eq!(shared.result_name, "malbox.shared");
+            let shared: serde_json::Value =
+                serde_json::from_slice(&shared.data).expect("shared JSON");
+            assert_eq!(
+                shared[TOOL_PATHS_KEY],
+                json!([analyzer_dir.display().to_string()])
+            );
             let report: Report = serde_json::from_slice(&messages.next().expect("report").data)
                 .expect("report JSON");
             assert_eq!(

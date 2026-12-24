@@ -173,6 +173,27 @@ pub fn tail(path: &Path, max: u64) -> String {
         .to_owned()
 }
 
+/// What the analyzer logs once it picked its random results directory,
+/// where capemon writes its dumps from inside the monitored processes.
+const RESULTS_ROOT_LINE: &str = "Storing results at: ";
+/// The line comes first; reading further would only find uploads of it.
+const RESULTS_ROOT_SCAN_BYTES: u64 = 64 << 10;
+
+/// The analyzer's results directory, from the start of `analysis.log`.
+pub fn results_root(log: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    crate::bundle::open_regular(log)
+        .ok()?
+        .take(RESULTS_ROOT_SCAN_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    String::from_utf8_lossy(&bytes).lines().find_map(|line| {
+        let (_, root) = line.split_once(RESULTS_ROOT_LINE)?;
+        let root = root.trim();
+        (!root.is_empty()).then(|| root.to_owned())
+    })
+}
+
 /// Start Python under the collector's kill-on-close Job before it can
 /// create children. Keep its console output separate from the SDK stream.
 #[cfg(windows)]
@@ -288,6 +309,21 @@ mod tests {
         ] {
             assert_eq!(validate_options(&[entry.into()]).expect_err(entry), error);
         }
+    }
+
+    #[test]
+    fn results_root_is_read_from_the_analysis_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("analysis.log");
+        fs::write(
+            &log,
+            "2026-12-22 18:35:20,020 [root] DEBUG: Starting analyzer\r\n\
+             2026-12-22 18:35:20,027 [root] DEBUG: Storing results at: C:\\XMQeMW\r\n",
+        )
+        .unwrap();
+        assert_eq!(results_root(&log).as_deref(), Some("C:\\XMQeMW"));
+        fs::write(&log, "no such line\n").unwrap();
+        assert_eq!(results_root(&log), None);
     }
 
     #[test]
