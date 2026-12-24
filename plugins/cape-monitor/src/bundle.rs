@@ -6,8 +6,9 @@
 //! Bodies of uploaded files, payloads and dumps are pushed as their own
 //! artifacts (see [`outputs`]) and left out.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
@@ -36,6 +37,8 @@ pub struct Output {
     /// Path relative to the results directory, `/`-separated.
     pub cape_path: String,
     pub path: PathBuf,
+    /// Artifact name; see [`output_name`].
+    pub name: String,
     pub relation: ArtifactRelation,
     pub analyze: bool,
 }
@@ -45,12 +48,14 @@ pub struct Output {
 /// dumps), in path order.
 pub fn outputs(results: &Path, analyze_procdumps: bool) -> io::Result<Vec<Output>> {
     let _root = store::pin_dir(results)?;
+    let origins = origins(&results.join("files.json"))?;
     let mut out = Vec::new();
     for (dir, relation) in ARTIFACTS {
         let analyze = dir != "memory" && (dir != "procdump" || analyze_procdumps);
         for (cape_path, path) in walk(results, dir)? {
             let _file = open_regular(&path)?;
             out.push(Output {
+                name: output_name(&cape_path, origins.get(&cape_path)),
                 cape_path,
                 path,
                 relation,
@@ -59,6 +64,67 @@ pub fn outputs(results: &Path, analyze_procdumps: bool) -> io::Result<Vec<Output
         }
     }
     Ok(out)
+}
+
+/// What `files.json` says about one upload.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Origin {
+    path: String,
+    /// Guest path the file was written to, or CAPE's dump path.
+    filepath: String,
+    /// `type;?process;?module;?address;?…` for CAPE payloads and dumps.
+    metadata: String,
+}
+
+/// The first `files.json` record of each upload, by results path; an
+/// unreadable line is skipped.
+fn origins(log: &Path) -> io::Result<HashMap<String, Origin>> {
+    let mut found = HashMap::new();
+    if store::file_size(log)?.is_none() {
+        return Ok(found);
+    }
+    for line in BufReader::new(open_regular(log)?).lines() {
+        if let Ok(origin) = serde_json::from_str::<Origin>(&line?) {
+            found.entry(origin.path.clone()).or_insert(origin);
+        }
+    }
+    Ok(found)
+}
+
+/// Name of an upload: the guest file name of a dropped file;
+/// `<process>_<address>[_<kind>]` for a payload or dump CAPE describes, the
+/// kind being the payload type when CAPE gives a known one; otherwise its
+/// file name in the results directory.
+fn output_name(cape_path: &str, origin: Option<&Origin>) -> String {
+    let (dir, file) = cape_path.rsplit_once('/').unwrap_or(("", cape_path));
+    let base = |path: &str| {
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let named = origin.and_then(|o| match dir {
+        "files" => Some(base(&o.filepath)),
+        "CAPE" | "procdump" => {
+            let mut fields = o.metadata.split(";?");
+            let kind = match fields.next()?.trim().parse::<u32>().ok() {
+                Some(3) => "_injected-pe",
+                Some(4) => "_injected-shellcode",
+                Some(8) => "_unpacked-pe",
+                Some(9) => "_unpacked-shellcode",
+                _ => "",
+            };
+            let process = base(fields.next()?);
+            let address = fields.nth(1)?.trim();
+            (!process.is_empty() && !address.is_empty())
+                .then(|| format!("{process}_{address}{kind}"))
+        }
+        _ => None,
+    });
+    named
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| file.to_owned())
 }
 
 /// Write the bundle to `out`; returns its size in bytes.
@@ -261,5 +327,46 @@ mod tests {
             ]
         );
         assert!(outputs(&results, true).expect("outputs")[2].analyze);
+    }
+
+    #[test]
+    fn outputs_are_named_after_their_guest_origin() {
+        let dir = fixture();
+        let results = dir.path().join("results");
+        let record = |path: &str, filepath: &str, metadata: &str| {
+            serde_json::json!({"path": path, "filepath": filepath, "metadata": metadata})
+                .to_string()
+        };
+        let log = [
+            "not json".to_owned(),
+            record(
+                "files/drop.exe",
+                r"C:\Users\John\AppData\Local\Temp\evil.dll",
+                "",
+            ),
+            record("files/drop.exe", r"C:\Temp\second.dll", ""),
+            record(
+                "CAPE/payload.bin",
+                r"C:\x\CAPE\8516_1",
+                r"9;?C:\malbox\samples\s.exe;?C:\malbox\samples\s.exe;?0x00007FFE5C510000;?",
+            ),
+            record("procdump/1234_1.dmp", r"C:\x\procdump\1", "0;?;?;?;?"),
+        ]
+        .join("\n");
+        fs::write(results.join("files.json"), log).expect("files.json");
+        let names: Vec<String> = outputs(&results, false)
+            .expect("outputs")
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "evil.dll",
+                "s.exe_0x00007FFE5C510000_unpacked-shellcode",
+                "1234_1.dmp",
+                "1234.dmp",
+            ]
+        );
     }
 }

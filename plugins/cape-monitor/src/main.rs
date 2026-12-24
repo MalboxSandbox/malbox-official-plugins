@@ -765,7 +765,7 @@ impl UploadPlan {
         {
             let analyzed = push_file(
                 ctx,
-                &format!("cape/{}", output.cape_path),
+                &output.name,
                 &output.path,
                 output.relation,
                 output.analyze,
@@ -1234,7 +1234,7 @@ mod tests {
             assert_eq!(meta.relation, ArtifactRelation::Telemetry);
             assert_eq!(meta.analyze, slots > 0);
             let payload = messages.next().expect("payload");
-            assert_eq!(payload.result_name, "cape/files/b");
+            assert_eq!(payload.result_name, "b");
             assert_eq!(payload.artifact.expect("payload meta").analyze, slots > 1);
             let shared = messages.next().expect("shared");
             assert_eq!(shared.result_name, "malbox.shared");
