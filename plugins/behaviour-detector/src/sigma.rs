@@ -473,5 +473,38 @@ level: high
             !hits.is_empty(),
             "a Run key pointing at C:\\Users\\Public matches SigmaHQ"
         );
+
+        let credui = |fields| {
+            let mut e = event(0, Kind::ImageLoad, 6904, fields);
+            e.routes = vec![Route::both("image_load", "sysmon")];
+            e
+        };
+        let onedrive = r"C:\Users\John\AppData\Local\Microsoft\OneDrive\OneDrive.exe";
+        let titles = |e| {
+            rules
+                .evaluate(&[e], &scope)
+                .hits
+                .into_iter()
+                .map(|h| h.title)
+                .collect::<Vec<_>>()
+        };
+        let rule = "CredUI.DLL Loaded By Uncommon Process";
+        assert!(
+            titles(credui(
+                json!({"ImageLoaded": r"C:\Windows\SysWOW64\credui.dll"})
+            ))
+            .iter()
+            .any(|t| t == rule),
+            "without Image the rule's process filters cannot apply"
+        );
+        assert!(
+            !titles(credui(json!({
+                "ImageLoaded": r"C:\Windows\SysWOW64\credui.dll",
+                "Image": onedrive,
+            })))
+            .iter()
+            .any(|t| t == rule),
+            "OneDrive is filtered out once Image is known"
+        );
     }
 }

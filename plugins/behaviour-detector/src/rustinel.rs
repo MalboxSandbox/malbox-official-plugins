@@ -3,7 +3,7 @@
 
 use crate::bundle::Files;
 use crate::event::{
-    Bundle, Event, Intake, Meta, Note, Source, Stats, normalize_registry, parse_rfc3339_ms,
+    Bundle, Event, Intake, Kind, Meta, Note, Source, Stats, normalize_registry, parse_rfc3339_ms,
     value_u32,
 };
 use crate::routes;
@@ -11,6 +11,7 @@ use crate::scope::{RustinelSet, ToolPaths};
 use malbox::prelude::CalloutLevel;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 /// Longest recording line read; longer lines are skipped and counted.
 pub const MAX_LINE_BYTES: usize = 1 << 20;
@@ -119,6 +120,9 @@ pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
 
 /// Keep the events of the sample's processes, decided in recording order;
 /// hand every other event to `outside`. `seq` numbers every event read.
+/// An event with a `ProcessId` but no `Image` (rustinel leaves it out of
+/// most image loads) gets the image of that process's latest creation, as
+/// Sysmon would report it, so rules filtering on `Image` see it.
 fn read_lines(
     data: &[u8],
     meta: &Meta,
@@ -128,6 +132,7 @@ fn read_lines(
 ) {
     let mut set = RustinelSet::new(meta);
     let tools = ToolPaths::new(meta);
+    let mut images: HashMap<u32, String> = HashMap::new();
     let mut seq = 0u64;
     let mut last_ts = meta.started_ms().unwrap_or(0);
     for line in data.split(|b| *b == b'\n') {
@@ -158,6 +163,19 @@ fn read_lines(
             .or_insert_with(|| Value::from(record.event_id));
         if let Some(Value::String(target)) = fields.get_mut("TargetObject") {
             *target = normalize_registry(target);
+        }
+        if let Some(process) = fields.get("ProcessId").and_then(value_u32) {
+            match fields.get("Image") {
+                Some(Value::String(image)) if kind == Kind::ProcessCreation => {
+                    images.insert(process, image.clone());
+                }
+                None => {
+                    if let Some(image) = images.get(&process) {
+                        fields.insert("Image".into(), Value::String(image.clone()));
+                    }
+                }
+                Some(_) => {}
+            }
         }
         let pid = ["ProcessId", "SourceProcessId"]
             .iter()
@@ -264,6 +282,35 @@ mod tests {
         assert_eq!(outside, [(Some(300), 1), (Some(200), 2)]);
         assert_eq!(bundle.stats.dropped, 2);
         assert_eq!(bundle.total_events(), 4);
+    }
+
+    #[test]
+    fn events_without_an_image_get_their_process_image() {
+        let ndjson = [
+            br#"{"event_time":"2026-12-21T10:00:00.000Z","platform":"windows","category":"ImageLoad","event_id":7,"opcode":10,"fields":{"ImageLoaded":"C:\\early.dll","ProcessId":"300"}}"#.as_slice(),
+            br#"{"event_time":"2026-12-21T10:00:01.000Z","platform":"windows","category":"Process","event_id":1,"opcode":1,"fields":{"Image":"C:\\u\\OneDrive.exe","ProcessId":"300","ParentProcessId":"50"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:02.000Z","platform":"windows","category":"ImageLoad","event_id":7,"opcode":10,"fields":{"ImageLoaded":"C:\\credui.dll","ProcessId":"300"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:03.000Z","platform":"windows","category":"ImageLoad","event_id":7,"opcode":10,"fields":{"ImageLoaded":"C:\\x.dll","Image":"C:\\own.exe","ProcessId":"300"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:04.000Z","platform":"windows","category":"Process","event_id":1,"opcode":1,"fields":{"Image":"C:\\reused.exe","ProcessId":"300","ParentProcessId":"50"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:05.000Z","platform":"windows","category":"ImageLoad","event_id":7,"opcode":10,"fields":{"ImageLoaded":"C:\\y.dll","ProcessId":"300"}}"#,
+        ]
+        .join(&b'\n');
+        let mut images = Vec::new();
+        let mut collect = |e: &Event| {
+            if e.kind == Kind::ImageLoad {
+                images.push(e.text("Image"));
+            }
+        };
+        normalize(&files(&ndjson, None), Intake::test(&mut collect)).unwrap();
+        assert_eq!(
+            images,
+            [
+                None,
+                Some(r"C:\u\OneDrive.exe".into()),
+                Some(r"C:\own.exe".into()),
+                Some(r"C:\reused.exe".into()),
+            ]
+        );
     }
 
     #[test]
