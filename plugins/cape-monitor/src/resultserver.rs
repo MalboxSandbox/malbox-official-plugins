@@ -38,7 +38,9 @@ const MAX_LINE: usize = 4 * 1024;
 const CHUNK: usize = 64 * 1024;
 /// How long a client may take to send its header lines.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
-/// Long-lived API logs may go quiet while the monitored program is idle.
+/// How long an upload body may go quiet. API logs and the analyzer log have
+/// no idle limit: they go quiet while the monitored program idles, and the
+/// analyzer stops forwarding a log whose connection was closed.
 const BODY_IDLE: Duration = Duration::from_secs(60);
 /// Includes empty files, log reconnects and metadata-only duplicates.
 pub(crate) const MAX_STREAMS: usize = 4096;
@@ -208,7 +210,7 @@ impl ResultServer {
             move |stream, accepted| {
                 let reader = tcp::Reader::new(stream, accepted + HEADER_TIMEOUT);
                 if let Err(e) =
-                    worker.handle(Conn::new(reader), |reader| reader.begin_stream(BODY_IDLE))
+                    worker.handle(Conn::new(reader), |reader, idle| reader.begin_stream(idle))
                 {
                     debug!(error = %e, "resultserver connection rejected");
                 }
@@ -328,10 +330,11 @@ struct FileMeta {
 }
 
 impl Shared {
+    /// `begin_body` ends the header phase with the body's idle timeout.
     fn handle<R: Read>(
         &self,
         mut conn: Conn<R>,
-        begin_body: impl FnOnce(&mut R) -> io::Result<()>,
+        begin_body: impl FnOnce(&mut R, Option<Duration>) -> io::Result<()>,
     ) -> Result<(), Rejected> {
         let header = conn.read_line()?;
         let header = String::from_utf8_lossy(&header);
@@ -367,7 +370,7 @@ impl Shared {
             state.streams += 1;
             state.header_bytes += conn.header_bytes;
         }
-        begin_body(conn.reader.get_mut())?;
+        begin_body(conn.reader.get_mut(), upload.is_some().then_some(BODY_IDLE))?;
         store::check_dir(&self.root)?;
         if let Some((dest, meta)) = upload {
             return self.upload(&mut conn.reader, &dest, &meta);
@@ -747,7 +750,7 @@ mod tests {
     }
 
     fn handle(server: &ResultServer, bytes: &[u8]) -> Result<(), Rejected> {
-        server.shared.handle(Conn::new(bytes), |_| Ok(()))
+        server.shared.handle(Conn::new(bytes), |_, _| Ok(()))
     }
 
     #[test]
@@ -804,6 +807,26 @@ mod tests {
             fs::read(dir.path().join("aux/js_console/a")).expect("stored"),
             b"console"
         );
+    }
+
+    #[test]
+    fn only_uploads_get_an_idle_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs = server(dir.path(), 1 << 20);
+        for (request, expected) in [
+            (&b"BSON 7\nlog"[..], None),
+            (b"LOG\nline", None),
+            (b"FILE\nfiles/a\nbody", Some(BODY_IDLE)),
+        ] {
+            let mut idle = Some(Some(Duration::ZERO));
+            rs.shared
+                .handle(Conn::new(request), |_, i| {
+                    idle = Some(i);
+                    Ok(())
+                })
+                .expect("accepted");
+            assert_eq!(idle, Some(expected), "{}", String::from_utf8_lossy(request));
+        }
     }
 
     #[test]

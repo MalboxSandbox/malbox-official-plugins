@@ -116,7 +116,7 @@ impl Default for Settings {
             analyzer_root: r"C:\".into(),
             upload_max_mb: 100,
             total_max_mb: 1024,
-            max_connections: 64,
+            max_connections: 256,
             arm_timeout_secs: 30,
             finish_grace_secs: 60,
             max_bundle_mb: 240,

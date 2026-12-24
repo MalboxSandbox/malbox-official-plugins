@@ -141,9 +141,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) fn begin_stream(&mut self, idle: Duration) -> io::Result<()> {
+    /// Drop the header deadline. `idle` bounds the wait for each read;
+    /// `None` waits until the peer closes or the server stops.
+    pub(super) fn begin_stream(&mut self, idle: Option<Duration>) -> io::Result<()> {
         self.deadline = None;
-        self.stream.set_read_timeout(Some(idle))
+        self.stream.set_read_timeout(idle)
     }
 }
 
@@ -193,7 +195,7 @@ mod tests {
         let (_client, server) = pair();
         let mut reader = Reader::new(&server, Instant::now() + REQUEST_IDLE);
         reader
-            .begin_stream(Duration::from_millis(20))
+            .begin_stream(Some(Duration::from_millis(20)))
             .expect("set timeout");
         let err = reader.read(&mut [0]).expect_err("idle stream");
         assert!(
