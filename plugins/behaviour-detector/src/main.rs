@@ -207,7 +207,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
         results.push_artifact(
             EVENTS_ARTIFACT,
             ArtifactSource::Bytes(events),
-            ArtifactOpts::new(ArtifactRelation::Output).analyze(false),
+            ArtifactOpts::new(ArtifactRelation::Telemetry).analyze(false),
         )?;
     }
     info!(
