@@ -1,6 +1,7 @@
 //! The sample's process set: which events belong to the sample.
 
 use crate::event::{Bundle, Event, Kind, Source, basename, value_u32};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// The Idle (0) and System (4) processes. ETW reports the kernel worker
@@ -9,6 +10,22 @@ use std::collections::{HashMap, HashSet};
 /// injection, and System in the set would pull in every process it starts
 /// a thread in.
 const KERNEL_PIDS: [u32; 2] = [0, 4];
+
+/// capemon calls whose `ProcessId` argument names the process they write
+/// code into or start a thread in: how a sample injects, and how capemon
+/// follows it there.
+const INJECTION_APIS: [&str; 10] = [
+    "CreateRemoteThread",
+    "CreateRemoteThreadEx",
+    "NtCreateThread",
+    "NtCreateThreadEx",
+    "RtlCreateUserThread",
+    "NtQueueApcThread",
+    "NtQueueApcThreadEx",
+    "NtWriteVirtualMemory",
+    "WriteProcessMemory",
+    "NtMapViewOfSection",
+];
 
 /// One process of the sample's set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,14 +60,105 @@ impl Scope {
 
 pub fn compute(bundle: &Bundle) -> Scope {
     match bundle.source {
-        Source::Capemon => capemon(&bundle.events),
+        Source::Capemon if !bundle.meta.roots.is_empty() => capemon(bundle),
+        Source::Capemon => monitored(&bundle.events),
         Source::Rustinel => rustinel(bundle),
     }
 }
 
-/// capemon follows the sample's children and injections itself: every
+/// The process another one injected into, from a successful capemon call.
+fn injection_target(event: &Event) -> Option<u32> {
+    if event.fields.get("Status") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let api = event.text("Api")?;
+    if !INJECTION_APIS.contains(&api.as_str()) {
+        return None;
+    }
+    event
+        .fields
+        .get("Arguments")?
+        .get("ProcessId")
+        .and_then(value_u32)
+}
+
+/// capemon also follows work the sample hands to other processes: CAPE
+/// injects into services.exe and DcomLaunch when the sample asks them for a
+/// service or COM object, then monitors everything they start. Like the
+/// Rustinel set, this one is the roots, what members start and where
+/// members inject; the other monitored processes stay out of scope.
+fn capemon(bundle: &Bundle) -> Scope {
+    let events = &bundle.events;
+    let mut members = Vec::new();
+    let mut index: HashMap<u32, usize> = HashMap::new();
+    for root in &bundle.meta.roots {
+        index.insert(root.pid, members.len());
+        members.push(Member {
+            pid: root.pid,
+            image: root.image.clone(),
+            parent: None,
+            injected: false,
+        });
+    }
+    let mut in_scope = Vec::with_capacity(events.len());
+    for event in events {
+        match event.kind {
+            Kind::ProcessCreation => {
+                if let Some(child) = event.pid {
+                    let parent = event.pid_field("ParentProcessId");
+                    if let Some(&slot) = index.get(&child) {
+                        // A root announcing itself, or a member started again.
+                        let member = &mut members[slot];
+                        if member.parent.is_none() {
+                            member.parent = parent;
+                        }
+                    } else if parent.is_some_and(|p| index.contains_key(&p)) {
+                        index.insert(child, members.len());
+                        members.push(Member {
+                            pid: child,
+                            image: None,
+                            parent,
+                            injected: false,
+                        });
+                    }
+                }
+            }
+            Kind::ApiCall => {
+                if let Some(source) = event.pid.filter(|pid| index.contains_key(pid))
+                    && let Some(target) = injection_target(event)
+                    && target != source
+                    && !index.contains_key(&target)
+                    && !KERNEL_PIDS.contains(&target)
+                {
+                    index.insert(target, members.len());
+                    members.push(Member {
+                        pid: target,
+                        image: None,
+                        parent: Some(source),
+                        injected: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+        let slot = event.pid.and_then(|pid| index.get(&pid).copied());
+        in_scope.push(slot.is_some());
+        if let Some(slot) = slot
+            && members[slot].image.is_none()
+        {
+            members[slot].image = event.text("Image");
+        }
+    }
+    Scope {
+        in_scope,
+        fallback: false,
+        members,
+    }
+}
+
+/// Without roots nothing tells the sample's processes apart: every
 /// monitored process is in the set.
-fn capemon(events: &[Event]) -> Scope {
+fn monitored(events: &[Event]) -> Scope {
     let mut members: Vec<Member> = Vec::new();
     let mut index = HashMap::new();
     for event in events {
@@ -322,6 +430,80 @@ pub(crate) mod tests {
         assert_eq!(scope.in_scope, [true, false, false, false]);
         let pids: Vec<_> = scope.members.iter().map(|m| m.pid).collect();
         assert_eq!(pids, [100]);
+    }
+
+    fn capemon_event(seq: u64, kind: Kind, pid: u32, fields: Value) -> Event {
+        Event {
+            source: Source::Capemon,
+            ..event(seq, kind, pid, fields)
+        }
+    }
+
+    fn capemon_bundle(roots: &[u32], events: Vec<Event>) -> Bundle {
+        Bundle {
+            source: Source::Capemon,
+            ..bundle(
+                Meta {
+                    roots: roots.iter().map(|&pid| Root { pid, image: None }).collect(),
+                    ..Meta::default()
+                },
+                events,
+            )
+        }
+    }
+
+    #[test]
+    fn capemon_set_leaves_out_processes_hooked_services_start() {
+        let call = |seq, pid: u32, api: &str, target: u32| {
+            capemon_event(
+                seq,
+                Kind::ApiCall,
+                pid,
+                json!({"Api": api, "Status": true, "Arguments": {"ProcessId": target}}),
+            )
+        };
+        let created = |seq, pid: u32, parent: u32, image: &str| {
+            capemon_event(
+                seq,
+                Kind::ProcessCreation,
+                pid,
+                json!({"Image": image, "ParentProcessId": parent}),
+            )
+        };
+        let events = vec![
+            created(0, 100, 50, "C:\\s.exe"),     // the sample announcing itself
+            created(1, 764, 632, "svchost.exe"),  // DcomLaunch, hooked by CAPE
+            created(2, 900, 764, "WmiPrvSE.exe"), // started by the service
+            call(3, 100, "NtCreateThreadEx", 100), // a thread of its own
+            call(4, 100, "NtQueueApcThread", 700), // injects into 700
+            created(5, 200, 100, "C:\\child.exe"),
+            capemon_event(6, Kind::FileEvent, 900, json!({})),
+            capemon_event(
+                7,
+                Kind::FileEvent,
+                700,
+                json!({"Image": "C:\\explorer.exe"}),
+            ),
+        ];
+        let scope = compute(&capemon_bundle(&[100], events));
+        assert_eq!(
+            scope.in_scope,
+            [true, false, false, true, true, true, false, true]
+        );
+        let members: Vec<_> = scope
+            .members
+            .iter()
+            .map(|m| (m.pid, m.parent, m.injected))
+            .collect();
+        assert_eq!(
+            members,
+            [
+                (100, Some(50), false),
+                (700, Some(100), true),
+                (200, Some(100), false)
+            ]
+        );
+        assert_eq!(scope.members[1].image.as_deref(), Some("C:\\explorer.exe"));
     }
 
     #[test]
