@@ -386,10 +386,17 @@ pub fn tree(a: &Analysis<'_>, in_scope: &[&Event]) -> (Vec<TreeNode>, usize) {
     let members = &a.scope.members[..a.scope.members.len().min(NODE_LIMIT)];
     let names = Names::new(members, &a.bundle.events);
     let mut details = details(a, in_scope, &names);
+    // Times count from the sample's start, not from when this collector
+    // started recording, so every collector's tree of a run lines up.
     let base_ms = a
         .bundle
         .meta
-        .started_ms()
+        .roots
+        .iter()
+        .filter_map(|r| details.get(&r.pid))
+        .filter_map(|d| d.created_ms.or(d.first_ms))
+        .min()
+        .or_else(|| a.bundle.meta.started_ms())
         .or_else(|| a.bundle.events.iter().map(|e| e.ts_ms).min())
         .unwrap_or_default();
 
