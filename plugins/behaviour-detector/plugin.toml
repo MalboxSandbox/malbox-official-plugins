@@ -34,15 +34,10 @@ description = "Most memory, MiB, the kept events of one bundle may hold (estimat
 
 [parameters.list_out_of_scope]
 type = "bool"
-default = false
+default = true
 description = "Also list Sigma matches from processes outside the sample's process set"
 
 [results.report]
 render = "report"
 display_name = "Behaviour"
-user_visible = true
-
-[results.detections]
-render = "json"
-display_name = "Detections"
 user_visible = true

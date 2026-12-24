@@ -58,7 +58,7 @@ struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
-            list_out_of_scope: false,
+            list_out_of_scope: true,
             max_events: event::DEFAULT_MAX_EVENTS as u64,
             max_event_memory_mb: event::DEFAULT_MAX_EVENT_MEMORY_MB as u64,
         }
@@ -173,7 +173,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
         .task()
         .remaining_bytes()
         .unwrap_or(u64::MAX)
-        .saturating_sub(2 * MAX_JSON_BYTES as u64)
+        .saturating_sub(MAX_JSON_BYTES as u64)
         .min(MAX_EVENTS_ARTIFACT_BYTES);
     let events = encode_events(
         &bundle.events,
@@ -200,9 +200,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
         notes: &notes,
     };
     let results = ctx.results();
-    for result in report::results(&analysis)? {
-        results.push(result)?;
-    }
+    results.push(report::result(&analysis)?)?;
     if let Some(events) = events {
         results.push_artifact(
             EVENTS_ARTIFACT,

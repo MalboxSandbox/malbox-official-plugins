@@ -1,4 +1,4 @@
-//! The `report` and `detections` results.
+//! The `report` result.
 
 use crate::event::{Bundle, Event, Kind, Note, Source, basename, rfc3339_ms};
 use crate::scope::Scope;
@@ -20,7 +20,6 @@ const ROW_LIMIT: usize = 1000;
 /// Rows of the API call table.
 const API_LIMIT: usize = 100;
 const INDICATOR_LIMIT: usize = 1000;
-const SEQUENCE_HIT_LIMIT: usize = 10_000;
 const TEXT_LIMIT: usize = 512;
 
 pub(crate) fn display(text: &str) -> std::borrow::Cow<'_, str> {
@@ -58,20 +57,6 @@ pub fn failure(message: &str) -> Report {
         .build()
 }
 
-#[derive(Serialize)]
-struct Detections<'a> {
-    sigma: &'a [SigmaHit],
-    sigma_total: usize,
-    sigma_in_scope: usize,
-    sequence: &'a [SeqHit],
-    sequence_total: usize,
-    truncated: bool,
-    events: u64,
-    events_truncated: bool,
-    #[serde(flatten)]
-    score: Score,
-}
-
 fn json_bytes(value: &impl Serialize) -> Result<Option<Vec<u8>>> {
     crate::encode(crate::MAX_JSON_BYTES, |out| {
         serde_json::to_writer(out, value)?;
@@ -79,49 +64,22 @@ fn json_bytes(value: &impl Serialize) -> Result<Option<Vec<u8>>> {
     })
 }
 
-pub fn results(a: &Analysis<'_>) -> Result<[PluginResult; 2]> {
-    let mut detections = Detections {
-        sigma: &a.sigma.hits,
-        sigma_total: a.sigma.total,
-        sigma_in_scope: a.sigma.in_scope,
-        sequence: &a.sequence[..a.sequence.len().min(SEQUENCE_HIT_LIMIT)],
-        sequence_total: a.sequence.len(),
-        truncated: a.sigma.total > a.sigma.hits.len() || a.sequence.len() > SEQUENCE_HIT_LIMIT,
-        events: a.bundle.total_events(),
-        events_truncated: a.bundle.stats.events_truncated,
-        score: a.score,
-    };
-    let data = match json_bytes(&detections)? {
-        Some(bytes) => bytes,
-        None => {
-            detections.sigma = &[];
-            detections.sequence = &[];
-            detections.truncated = true;
-            serde_json::to_vec(&detections)?
-        }
-    };
-    let shown = (detections.sigma.len(), detections.sequence.len());
-    let report =
-        match json_bytes(&build(a, shown))? {
-            Some(data) => PluginResult::Json {
-                name: REPORT_RESULT_NAME.into(),
-                data,
-            },
-            None => header(a)
-                .section("overview", "Overview", |s| {
-                    overview(s, a, shown).callout(CalloutLevel::Warn,
-                    "Report details omitted because the encoded report exceeded its byte limit.")
-                })
-                .build()
-                .into_plugin_result()?,
-        };
-    Ok([
-        report,
-        PluginResult::Json {
-            name: "detections".into(),
+pub fn result(a: &Analysis<'_>) -> Result<PluginResult> {
+    Ok(match json_bytes(&build(a))? {
+        Some(data) => PluginResult::Json {
+            name: REPORT_RESULT_NAME.into(),
             data,
         },
-    ])
+        None => header(a)
+            .section("overview", "Overview", |s| {
+                overview(s, a).callout(
+                    CalloutLevel::Warn,
+                    "Report details omitted because the encoded report exceeded its byte limit.",
+                )
+            })
+            .build()
+            .into_plugin_result()?,
+    })
 }
 
 fn header(a: &Analysis<'_>) -> ReportBuilder {
@@ -138,7 +96,7 @@ fn header(a: &Analysis<'_>) -> ReportBuilder {
     report
 }
 
-fn build(a: &Analysis<'_>, shown: (usize, usize)) -> Report {
+fn build(a: &Analysis<'_>) -> Report {
     let mut report = header(a);
     for ttp in ttps(a.sigma, a.sequence) {
         report = report.ttp(ttp);
@@ -157,7 +115,7 @@ fn build(a: &Analysis<'_>, shown: (usize, usize)) -> Report {
     }
 
     report = report.section("overview", "Overview", |s| {
-        let mut s = overview(s, a, shown);
+        let mut s = overview(s, a);
         if indicators_truncated {
             s = s.callout(
                 CalloutLevel::Note,
@@ -287,29 +245,27 @@ fn build(a: &Analysis<'_>, shown: (usize, usize)) -> Report {
         }
     }
     if a.list_out_of_scope {
-        let rows: Vec<Value> = a
-            .sigma
-            .hits
-            .iter()
-            .filter(|h| !h.in_scope)
-            .take(ROW_LIMIT)
-            .map(|h| {
-                json!({
-                    "rule": display(&h.title),
-                    "level": h.level.as_str(),
-                    "pid": h.pid,
-                    "time": rfc3339_ms(h.ts_ms),
-                })
-            })
-            .collect();
+        let (rows, listed) = out_of_scope_rows(&a.sigma.hits);
         if !rows.is_empty() {
+            let outside = a.sigma.total - a.sigma.in_scope;
             report = report.section("out_of_scope", "Sigma matches outside the sample", |s| {
-                s.topic("detections").collapsed().table(
+                let mut s = s.topic("detections").collapsed().markdown(
+                    "Matches in processes outside the sample's process set. They are not scored.",
+                );
+                if outside > listed {
+                    s = s.callout(
+                        CalloutLevel::Note,
+                        format!("Counts cover the first {listed} of {outside} matches."),
+                    );
+                }
+                s.table(
                     [
                         col("rule", "Rule", "string"),
                         col("level", "Level", "string"),
-                        col("pid", "PID", "number"),
-                        col("time", "Time", "datetime"),
+                        col("pid", "First PID", "number"),
+                        col("first_seen", "First seen", "datetime"),
+                        col("count", "Count", "number"),
+                        col("attack", "ATT&CK", "string"),
                     ],
                     rows,
                 )
@@ -317,6 +273,47 @@ fn build(a: &Analysis<'_>, shown: (usize, usize)) -> Report {
         }
     }
     report.build()
+}
+
+/// One row per rule of the kept out-of-scope matches, most severe first, and
+/// how many matches the rows count.
+fn out_of_scope_rows(hits: &[SigmaHit]) -> (Vec<Value>, usize) {
+    let mut by_rule: HashMap<&str, (&SigmaHit, u64)> = HashMap::new();
+    let mut listed = 0;
+    for hit in hits.iter().filter(|h| !h.in_scope) {
+        listed += 1;
+        by_rule
+            .entry(&hit.rule_id)
+            .and_modify(|(first, count)| {
+                *count += 1;
+                if hit.ts_ms < first.ts_ms {
+                    *first = hit;
+                }
+            })
+            .or_insert((hit, 1));
+    }
+    let mut rules: Vec<_> = by_rule.into_values().collect();
+    rules.sort_by(|(a, _), (b, _)| {
+        b.level
+            .cmp(&a.level)
+            .then(a.ts_ms.cmp(&b.ts_ms))
+            .then(a.rule_id.cmp(&b.rule_id))
+    });
+    let rows = rules
+        .into_iter()
+        .take(ROW_LIMIT)
+        .map(|(hit, count)| {
+            json!({
+                "rule": display(&hit.title),
+                "level": hit.level.as_str(),
+                "pid": hit.pid,
+                "first_seen": rfc3339_ms(hit.ts_ms),
+                "count": count,
+                "attack": attack(&hit.tags),
+            })
+        })
+        .collect();
+    (rows, listed)
 }
 
 fn col(key: &str, label: &str, kind: &str) -> Column {
@@ -353,7 +350,7 @@ fn summary(a: &Analysis<'_>) -> String {
     )
 }
 
-fn overview(s: SectionBuilder, a: &Analysis<'_>, shown: (usize, usize)) -> SectionBuilder {
+fn overview(s: SectionBuilder, a: &Analysis<'_>) -> SectionBuilder {
     let bundle = a.bundle;
     let stats = &bundle.stats;
     let mut pairs = vec![
@@ -418,11 +415,6 @@ fn overview(s: SectionBuilder, a: &Analysis<'_>, shown: (usize, usize)) -> Secti
                 stats.truncated_values
             ),
         );
-    }
-    if shown != (a.sigma.total, a.sequence.len()) {
-        s = s.callout(CalloutLevel::Note, format!(
-            "Detection details truncated: kept {} of {} Sigma matches and {} of {} sequences. Scoring includes all in-scope matches.",
-            shown.0, a.sigma.total, shown.1, a.sequence.len()));
     }
     if a.scope.fallback {
         s = s.callout(
@@ -805,20 +797,50 @@ mod tests {
                 },
             ],
         };
-        build(
-            &Analysis {
-                bundle: &bundle,
-                scope: &scope,
-                sigma_stats: LoadStats::default(),
-                sequence_rules: 4,
-                sigma: &SigmaMatches::default(),
-                sequence,
-                score,
-                list_out_of_scope: false,
-                notes: &[],
-            },
-            (0, sequence.len()),
-        )
+        build(&Analysis {
+            bundle: &bundle,
+            scope: &scope,
+            sigma_stats: LoadStats::default(),
+            sequence_rules: 4,
+            sigma: &SigmaMatches::default(),
+            sequence,
+            score,
+            list_out_of_scope: false,
+            notes: &[],
+        })
+    }
+
+    #[test]
+    fn out_of_scope_matches_are_grouped_by_rule() {
+        let hit = |rule: &str, level: Level, pid: u32, ts_ms: i64, in_scope: bool| SigmaHit {
+            rule_id: rule.into(),
+            title: format!("{rule} title"),
+            level,
+            tags: vec!["attack.t1490".into()],
+            event_seq: 0,
+            pid: Some(pid),
+            ts_ms,
+            in_scope,
+        };
+        let hits = [
+            hit("low", Level::Low, 7, 5, false),
+            hit("high", Level::High, 9, 20, false),
+            hit("high", Level::High, 8, 10, false),
+            hit("mine", Level::Critical, 1, 1, true),
+        ];
+        let (rows, listed) = out_of_scope_rows(&hits);
+        assert_eq!(listed, 3);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["rule"].as_str().unwrap(),
+                    r["pid"].as_u64().unwrap(),
+                    r["count"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, [("high title", 8, 2), ("low title", 7, 1)]);
     }
 
     #[test]
