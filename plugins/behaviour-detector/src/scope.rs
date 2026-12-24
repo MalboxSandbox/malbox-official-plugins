@@ -3,6 +3,13 @@
 use crate::event::{Bundle, Event, Kind, Source, basename, value_u32};
 use std::collections::{HashMap, HashSet};
 
+/// The Idle (0) and System (4) processes. ETW reports the kernel worker
+/// threads a syscall starts in System, and the threads System starts in
+/// every process (thread-pool workers), as remote threads. Neither is an
+/// injection, and System in the set would pull in every process it starts
+/// a thread in.
+const KERNEL_PIDS: [u32; 2] = [0, 4];
+
 /// One process of the sample's set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -159,6 +166,7 @@ fn rustinel(bundle: &Bundle) -> Scope {
                     && active.contains_key(&source)
                     && !active.contains_key(&target)
                     && !excluded.contains(&target)
+                    && !KERNEL_PIDS.contains(&target)
                 {
                     active.insert(target, members.len());
                     created.insert(target);
@@ -285,6 +293,35 @@ pub(crate) mod tests {
         let scope = compute(&bundle(meta, events));
         assert_eq!(scope.in_scope, [true, true]);
         assert!(scope.members[1].injected);
+    }
+
+    #[test]
+    fn kernel_threads_do_not_join_system() {
+        let meta = Meta {
+            roots: vec![Root {
+                pid: 100,
+                image: None,
+            }],
+            ..Meta::default()
+        };
+        let remote = |seq, source: u32, target: u32| {
+            event(
+                seq,
+                Kind::CreateRemoteThread,
+                source,
+                json!({"SourceProcessId": source.to_string(), "TargetProcessId": target.to_string()}),
+            )
+        };
+        let events = vec![
+            remote(0, 100, 4), // a kernel worker started by the sample's syscall
+            remote(1, 4, 600), // a thread-pool worker System starts elsewhere
+            other(2, 4),
+            other(3, 600),
+        ];
+        let scope = compute(&bundle(meta, events));
+        assert_eq!(scope.in_scope, [true, false, false, false]);
+        let pids: Vec<_> = scope.members.iter().map(|m| m.pid).collect();
+        assert_eq!(pids, [100]);
     }
 
     #[test]
