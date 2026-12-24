@@ -767,19 +767,19 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "malbox-guest"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#f18e4dac298db31fed4a5e08fa5894ef434ab85b"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
  "thiserror",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "malbox-plugin-core"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#f18e4dac298db31fed4a5e08fa5894ef434ab85b"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
 dependencies = [
  "globset",
  "regex",
@@ -795,18 +795,18 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-macros"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#f18e4dac298db31fed4a5e08fa5894ef434ab85b"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
 dependencies = [
  "malbox-plugin-core",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "malbox-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#f18e4dac298db31fed4a5e08fa5894ef434ab85b"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
 dependencies = [
  "async-stream",
  "globset",
@@ -831,7 +831,7 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-transport"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#f18e4dac298db31fed4a5e08fa5894ef434ab85b"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
 dependencies = [
  "malbox-guest",
  "malbox-plugin-core",
