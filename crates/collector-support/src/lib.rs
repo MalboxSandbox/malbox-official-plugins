@@ -4,7 +4,7 @@
 pub mod child;
 
 use malbox_plugin_core::output_limits::{MAX_OUTPUT_BYTES, MAX_OUTPUTS, MAX_TASK_BYTES};
-// The two non-artifact outputs (report and collector status) share this space.
+// Non-artifact outputs (report and job logs) share this space.
 const SUMMARY_BYTES: u64 = 16 << 20;
 
 /// Artifact capacity left after reserving the collector's report and status.
