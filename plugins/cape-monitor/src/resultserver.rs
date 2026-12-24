@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use malbox::prelude::debug;
+use malbox::prelude::{debug, warn};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -121,6 +121,8 @@ pub struct Counters {
     pub truncated_uploads: u64,
     /// Connections closed for exceeding `max_connections`.
     pub rejected_connections: u64,
+    /// Uploads not stored: an I/O error, or a malformed or disallowed request.
+    pub failed_uploads: u64,
 }
 
 /// Why a connection was closed without storing its body.
@@ -348,33 +350,19 @@ impl Shared {
         if parts.next().is_some() {
             return Err(Rejected::BadHeader(header.to_string()));
         }
-        let upload = if command == "FILE" {
-            let dest = sanitize_dest(&conn.read_line()?)?;
-            let meta = if version.unwrap_or(1) >= 2 {
-                read_meta(&mut conn)?
-            } else {
-                FileMeta::default()
-            };
-            Some((dest, meta))
-        } else {
-            None
-        };
-        {
-            let mut state = lock(&self.state);
-            if state.streams >= MAX_STREAMS
-                || !state.can_add_metadata(conn.header_bytes, self.limits.total_max)
-            {
-                state.counters.discarded_uploads += 1;
-                return Ok(());
+        if command == "FILE" {
+            let result = self.receive_upload(conn, version, begin_body);
+            if let Err(e) = &result {
+                lock(&self.state).counters.failed_uploads += 1;
+                warn!(error = %e, "CAPE upload not stored");
             }
-            state.streams += 1;
-            state.header_bytes += conn.header_bytes;
+            return result;
         }
-        begin_body(conn.reader.get_mut(), upload.is_some().then_some(BODY_IDLE))?;
+        if !self.admit(conn.header_bytes) {
+            return Ok(());
+        }
+        begin_body(conn.reader.get_mut(), None)?;
         store::check_dir(&self.root)?;
-        if let Some((dest, meta)) = upload {
-            return self.upload(&mut conn.reader, &dest, &meta);
-        }
         let mut file = match command {
             "BSON" | "PROTO" => {
                 let pid = version.ok_or_else(|| Rejected::BadHeader(header.to_string()))?;
@@ -409,6 +397,41 @@ impl Shared {
         self.copy_body(&mut conn.reader, &mut file, None, None, &mut copied)?;
         self.count_caps(&copied);
         Ok(())
+    }
+
+    fn receive_upload<R: Read>(
+        &self,
+        mut conn: Conn<R>,
+        version: Option<u32>,
+        begin_body: impl FnOnce(&mut R, Option<Duration>) -> io::Result<()>,
+    ) -> Result<(), Rejected> {
+        let dest = sanitize_dest(&conn.read_line()?)?;
+        let meta = if version.unwrap_or(1) >= 2 {
+            read_meta(&mut conn)?
+        } else {
+            FileMeta::default()
+        };
+        if !self.admit(conn.header_bytes) {
+            return Ok(());
+        }
+        begin_body(conn.reader.get_mut(), Some(BODY_IDLE))?;
+        store::check_dir(&self.root)?;
+        self.upload(&mut conn.reader, &dest, &meta)
+    }
+
+    /// Count a new stream against the stream and metadata caps; `false`
+    /// discards it.
+    fn admit(&self, header_bytes: u64) -> bool {
+        let mut state = lock(&self.state);
+        if state.streams >= MAX_STREAMS
+            || !state.can_add_metadata(header_bytes, self.limits.total_max)
+        {
+            state.counters.discarded_uploads += 1;
+            return false;
+        }
+        state.streams += 1;
+        state.header_bytes += header_bytes;
+        true
     }
 
     fn upload(&self, reader: &mut impl Read, dest: &str, meta: &FileMeta) -> Result<(), Rejected> {
@@ -807,6 +830,7 @@ mod tests {
             fs::read(dir.path().join("aux/js_console/a")).expect("stored"),
             b"console"
         );
+        assert_eq!(rs.counters().failed_uploads, 1);
     }
 
     #[test]
@@ -849,6 +873,8 @@ mod tests {
             handle(&rs, b"BSON\n"),
             Err(Rejected::BadHeader(_))
         ));
+        // Only the FILE request was an upload.
+        assert_eq!(rs.counters().failed_uploads, 1);
     }
 
     #[test]

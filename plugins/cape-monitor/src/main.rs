@@ -836,6 +836,7 @@ fn build_report(outcome: &Outcome, roots: &[Root], stop_reason: &str) -> Report 
             c.rejected_connections.to_string(),
             false,
         ),
+        kv("Failed uploads", c.failed_uploads.to_string(), false),
         kv("Artifacts pushed", outcome.pushed.len().to_string(), false),
         kv("Bundle bytes", outcome.bundle_bytes.to_string(), false),
         kv("CAPE commit", CAPE_COMMIT, true),
@@ -878,6 +879,24 @@ fn build_report(outcome: &Outcome, roots: &[Root], stop_reason: &str) -> Report 
                     format!(
                         "Upload caps hit: {} discarded, {} truncated.",
                         c.discarded_uploads, c.truncated_uploads
+                    ),
+                );
+            }
+            if c.failed_uploads > 0 {
+                s = s.callout(
+                    CalloutLevel::Warn,
+                    format!(
+                        "{} CAPE upload(s) could not be stored in the guest; the plugin log has the errors.",
+                        c.failed_uploads
+                    ),
+                );
+            }
+            if c.rejected_connections > 0 {
+                s = s.callout(
+                    CalloutLevel::Warn,
+                    format!(
+                        "{} analyzer connection(s) refused at max_connections; their logs or uploads are missing.",
+                        c.rejected_connections
                     ),
                 );
             }
