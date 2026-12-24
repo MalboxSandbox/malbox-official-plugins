@@ -26,8 +26,10 @@ ttl_secs = 120
 [runtime.auto_collect.artifacts]
 enabled = false
 
-# capemon must be in the sample before it runs: a failed or late attach kills
-# the suspended sample and fails the launch.
+# capemon must be injected before the sample runs: a failed or late injection
+# kills the suspended sample and fails the launch. capemon starts reporting
+# after the resume; a sample it never reports from is listed in
+# cape_status.unverified_pids and flagged in the report.
 [detonation]
 attach = "required"
 
@@ -95,7 +97,7 @@ description = "Analyse procdump/ process dumps as unpacked artifacts"
 type = "int"
 default = 8000
 scope = "admin"
-description = "How long SampleCreated waits for capemon to report from the sample (below the daemon's 10 s)"
+description = "How long SampleCreated waits for the injection (below the daemon's 10 s); an already running sample must also report within it. A suspended sample's report is checked until this long after the resume"
 
 [parameters.python_path]
 type = "string"

@@ -12,9 +12,13 @@
 //!   `python analyzer.py` in a Job Object with the `malbox_attach` package
 //!   (`cape/malbox_attach.py`). Fails unless the package reports `armed`.
 //! - `SampleCreated`: hand the pid to `malbox_attach`, which injects capemon
-//!   with thread id 0, and wait until the injection is reported and
-//!   capemon's `BSON <pid>` stream arrived. The manifest declares
-//!   `attach = "required"`, so a failure here kills the suspended sample.
+//!   with thread id 0, and wait until the injection is reported. The
+//!   manifest declares `attach = "required"`, so a failed injection kills the
+//!   suspended sample. A suspended process is injected through its import
+//!   table, so capemon only reports once the daemon resumes it: its
+//!   `BSON <pid>` stream is verified after the resume, and a pid that never
+//!   reported is listed as unverified in `cape_status` and the report. A
+//!   process that is already running must report before the handler returns.
 //! - `DetonationStopped`: ask the analyzer to finish (CAPE's stop folder),
 //!   wait for it to exit, then push the `cape/logs` bundle
 //!   (`metadata/sandbox/cape-logs`) before dropped files, payloads and dumps.
@@ -44,7 +48,7 @@ use tempfile::TempDir;
 
 use analyzer::Conf;
 use resultserver::{Counters, Limits, ResultServer};
-use status::{FinalStatus, StatusServer};
+use status::{FinalStatus, Injection, StatusServer};
 
 /// CAPEv2 commit the shipped analyzer, loader and capemon come from
 /// (`assets.lock`).
@@ -57,6 +61,9 @@ const STATUS_PORT: u16 = 8000;
 const LONG_POLL: Duration = Duration::from_secs(30);
 /// How long open resultserver connections get to finish at stop.
 const DRAIN: Duration = Duration::from_secs(10);
+/// The daemon resumes the sample at most this long after `SampleCreated`
+/// (its `SAMPLE_CREATED_TIMEOUT`).
+const RESUME_WINDOW: Duration = Duration::from_secs(10);
 /// `analysis_timeout` when the daemon sends none (the manifest's value).
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
 /// Granularity of waits that also watch the analyzer process.
@@ -149,6 +156,14 @@ struct Root {
     image: String,
 }
 
+/// A suspended process capemon was injected into, with the BSON generation
+/// before the injection; a newer generation confirms capemon reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Injected {
+    pid: u32,
+    baseline: u64,
+}
+
 /// One detonation's analyzer and shims.
 struct Run {
     settings: Settings,
@@ -164,6 +179,8 @@ struct Run {
     analyzer_dir: TempDir,
     work: TempDir,
     roots: Vec<Root>,
+    /// Suspended roots whose capemon log is verified after the resume.
+    injected: Vec<Injected>,
     late_attach: bool,
 }
 
@@ -206,6 +223,8 @@ struct Outcome {
     status: String,
     description: String,
     monitored_pids: Vec<u32>,
+    /// Injected while suspended, but capemon never reported from them.
+    unverified_pids: Vec<u32>,
     late_attach: bool,
     #[serde(flatten)]
     counters: Counters,
@@ -255,7 +274,7 @@ impl CapeMonitor {
         Ok(())
     }
 
-    /// Runs while the sample is suspended: attach capemon before it resumes.
+    /// Runs while the sample is suspended: inject capemon before it resumes.
     #[malbox::on_event(SampleCreated)]
     fn sample_created(&self, _ctx: &Context, sample: &SampleProcess) -> Result<()> {
         let (results_server, status_server, deadline) = {
@@ -280,8 +299,27 @@ impl CapeMonitor {
                 Duration::from_millis(run.settings.attach_deadline_ms),
             )
         };
-        attach(&results_server, &status_server, sample.pid, deadline).map_err(plugin_error)?;
-        info!(pid = sample.pid, "capemon is monitoring the sample");
+        let attached = attach(
+            &results_server,
+            &status_server,
+            sample.pid,
+            sample.suspended,
+            deadline,
+        )
+        .map_err(plugin_error)?;
+        match attached {
+            Attached::Reporting => info!(pid = sample.pid, "capemon is monitoring the sample"),
+            Attached::Injected(injected) => {
+                info!(
+                    pid = sample.pid,
+                    "capemon injected; its log is verified after the resume"
+                );
+                if let Some(run) = lock(&self.run).as_mut() {
+                    run.injected.push(injected);
+                }
+                watch_injected(results_server, injected, RESUME_WINDOW + deadline);
+            }
+        }
         Ok(())
     }
 
@@ -295,28 +333,85 @@ impl CapeMonitor {
     }
 }
 
-/// Have `malbox_attach` inject into `pid`, then wait for capemon's log
-/// stream from it, all within `deadline`.
+/// How [`attach`] confirmed capemon.
+#[derive(Debug, PartialEq, Eq)]
+enum Attached {
+    /// capemon's log stream from the process arrived.
+    Reporting,
+    /// Injected into a suspended process; capemon reports once it resumes.
+    Injected(Injected),
+}
+
+/// Have `malbox_attach` inject into `pid` within `deadline`, then
+/// [`confirm`] the result.
 fn attach(
     results_server: &ResultServer,
     status_server: &StatusServer,
     pid: u32,
+    suspended: bool,
     deadline: Duration,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Attached, String> {
     let started = Instant::now();
-    let silent = || format!("capemon did not report from pid {pid}");
     let baseline = results_server.bson_generation(pid);
     status_server.queue_pid(pid);
-    let injection = status_server
-        .wait_injected(pid, deadline.saturating_sub(started.elapsed()))
-        .ok_or_else(silent)?;
+    let injection = status_server.wait_injected(pid, deadline);
+    confirm(
+        results_server,
+        pid,
+        baseline,
+        injection.as_ref(),
+        suspended,
+        deadline.saturating_sub(started.elapsed()),
+    )
+}
+
+/// Accept a successful injection into a suspended process: the loader
+/// patches its import table, so capemon starts with the process after the
+/// resume and cannot report before it. A running process must send a new
+/// `BSON <pid>` stream within `remaining`.
+fn confirm(
+    results_server: &ResultServer,
+    pid: u32,
+    baseline: u64,
+    injection: Option<&Injection>,
+    suspended: bool,
+    remaining: Duration,
+) -> std::result::Result<Attached, String> {
+    let injection = injection.ok_or_else(|| format!("no injection report for pid {pid}"))?;
     if !injection.ok {
         return Err(format!("injection failed: {}", injection.detail));
     }
-    if !results_server.wait_bson(pid, baseline, deadline.saturating_sub(started.elapsed())) {
-        return Err(silent());
+    if suspended {
+        return Ok(Attached::Injected(Injected { pid, baseline }));
     }
-    Ok(())
+    if !results_server.wait_bson(pid, baseline, remaining) {
+        return Err(format!("capemon did not report from pid {pid}"));
+    }
+    Ok(Attached::Reporting)
+}
+
+/// Log whether capemon reports from `injected` within `wait` of the
+/// injection. [`unverified`] decides at stop what the results say.
+fn watch_injected(results_server: Arc<ResultServer>, injected: Injected, wait: Duration) {
+    std::thread::spawn(move || {
+        if results_server.wait_bson(injected.pid, injected.baseline, wait) {
+            info!(pid = injected.pid, "capemon is monitoring the sample");
+        } else {
+            warn!(
+                pid = injected.pid,
+                "capemon did not report from the sample after the resume"
+            );
+        }
+    });
+}
+
+/// Injected pids capemon never reported from.
+fn unverified(results_server: &ResultServer, injected: &[Injected]) -> Vec<u32> {
+    injected
+        .iter()
+        .filter(|i| results_server.bson_generation(i.pid) <= i.baseline)
+        .map(|i| i.pid)
+        .collect()
 }
 
 impl Run {
@@ -436,6 +531,7 @@ impl Run {
             status_server,
             analyzer,
             roots: Vec::new(),
+            injected: Vec::new(),
             late_attach: false,
         })
     }
@@ -527,6 +623,7 @@ impl Run {
             status: final_status.status,
             description: final_status.description,
             monitored_pids: self.results_server.monitored_pids(),
+            unverified_pids: unverified(&self.results_server, &self.injected),
             late_attach: self.late_attach,
             counters,
             pushed,
@@ -573,6 +670,7 @@ impl Run {
             "sample_name": self.sample_name,
             "roots": self.roots,
             "monitored_pids": self.results_server.monitored_pids(),
+            "unverified_pids": unverified(&self.results_server, &self.injected),
             "late_attach": self.late_attach,
             "status": status.status,
             "description": status.description,
@@ -823,6 +921,7 @@ fn build_report(outcome: &Outcome, roots: &[Root], stop_reason: &str) -> Report 
             true,
         ),
         kv("Monitored pids", join_pids(&outcome.monitored_pids), true),
+        kv("Unverified pids", join_pids(&outcome.unverified_pids), true),
         kv(
             "Late attach",
             if outcome.late_attach { "yes" } else { "no" },
@@ -861,6 +960,15 @@ fn build_report(outcome: &Outcome, roots: &[Root], stop_reason: &str) -> Report 
                     format!(
                         "The CAPE analyzer did not complete ({}): {}",
                         outcome.status, outcome.description
+                    ),
+                );
+            }
+            if !outcome.unverified_pids.is_empty() {
+                s = s.callout(
+                    CalloutLevel::Error,
+                    format!(
+                        "capemon was injected but never reported from PID {}; its API calls are not logged.",
+                        join_pids(&outcome.unverified_pids)
                     ),
                 );
             }
@@ -965,6 +1073,7 @@ mod tests {
             status: status.into(),
             description: "done".into(),
             monitored_pids: vec![4242],
+            unverified_pids: Vec::new(),
             late_attach: false,
             counters: Counters::default(),
             pushed: vec![Pushed {
@@ -1086,6 +1195,7 @@ mod tests {
                 analyzer_dir: tempfile::tempdir().expect("analyzer"),
                 work,
                 roots: Vec::new(),
+                injected: Vec::new(),
                 late_attach: false,
             };
             let analyzer_dir = run.analyzer_dir.path().to_owned();
@@ -1167,23 +1277,114 @@ mod tests {
         );
     }
 
-    #[test]
-    fn attach_fails_on_a_failed_injection_or_silence() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rs = ResultServer::start(
-            dir.path(),
+    fn result_server(dir: &Path) -> ResultServer {
+        ResultServer::start(
+            dir,
             Limits {
                 upload_max: MIB,
                 total_max: MIB,
                 max_connections: 4,
             },
         )
-        .expect("resultserver");
+        .expect("resultserver")
+    }
+
+    fn injection(pid: u32, ok: bool) -> Injection {
+        Injection {
+            pid,
+            ok,
+            detail: if ok { String::new() } else { "boom".into() },
+        }
+    }
+
+    /// Send capemon's log stream for `pid` the way the monitor does.
+    fn send_bson(rs: &ResultServer, pid: u32) {
+        use std::io::Write as _;
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", rs.port())).expect("connect");
+        write!(stream, "BSON {pid}\nlog").expect("write");
+    }
+
+    #[test]
+    fn attach_fails_without_an_injection_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs = result_server(dir.path());
         let status = StatusServer::start("127.0.0.1:0", "t".into(), Duration::from_millis(100))
             .expect("status");
         assert_eq!(
-            attach(&rs, &status, 7, Duration::from_millis(50)),
+            attach(&rs, &status, 7, true, Duration::from_millis(50)),
+            Err("no injection report for pid 7".into())
+        );
+    }
+
+    #[test]
+    fn failed_injection_fails_attach_even_when_suspended() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs = result_server(dir.path());
+        for suspended in [true, false] {
+            assert_eq!(
+                confirm(
+                    &rs,
+                    7,
+                    0,
+                    Some(&injection(7, false)),
+                    suspended,
+                    Duration::ZERO
+                ),
+                Err("injection failed: boom".into())
+            );
+        }
+    }
+
+    #[test]
+    fn running_sample_must_report_before_attach_returns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs = result_server(dir.path());
+        let ok = injection(7, true);
+        assert_eq!(
+            confirm(&rs, 7, 0, Some(&ok), false, Duration::from_millis(50)),
             Err("capemon did not report from pid 7".into())
+        );
+        send_bson(&rs, 7);
+        assert_eq!(
+            confirm(&rs, 7, 0, Some(&ok), false, Duration::from_secs(5)),
+            Ok(Attached::Reporting)
+        );
+    }
+
+    #[test]
+    fn suspended_sample_is_verified_after_the_resume() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs = result_server(dir.path());
+        let baseline = rs.bson_generation(7);
+        let Ok(Attached::Injected(injected)) = confirm(
+            &rs,
+            7,
+            baseline,
+            Some(&injection(7, true)),
+            true,
+            Duration::ZERO,
+        ) else {
+            panic!("a successful injection into a suspended sample is accepted");
+        };
+        assert_eq!(unverified(&rs, &[injected]), [7]);
+
+        send_bson(&rs, 7);
+        assert!(rs.wait_bson(7, baseline, Duration::from_secs(5)));
+        assert!(unverified(&rs, &[injected]).is_empty());
+    }
+
+    #[test]
+    fn unverified_pids_are_reported_as_an_error() {
+        let mut outcome = outcome("complete", true);
+        outcome.unverified_pids = vec![6904];
+        let report = build_report(&outcome, &[], "timeout");
+        assert_eq!(
+            callouts(&report),
+            [(
+                CalloutLevel::Error,
+                "capemon was injected but never reported from PID 6904; its API calls are not logged."
+                    .into()
+            )]
         );
     }
 }
