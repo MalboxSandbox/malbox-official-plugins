@@ -42,10 +42,12 @@ pub(crate) fn pin_dir(path: &Path) -> io::Result<File> {
     check_dir(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
+    // Renaming a file into the directory opens it for writing, so share
+    // writes; keep denying delete, which replacing the directory needs.
     #[cfg(windows)]
     options
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .share_mode(FILE_SHARE_READ);
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     let file = options.open(path)?;
     let metadata = file.metadata()?;
     check(&metadata)?;
