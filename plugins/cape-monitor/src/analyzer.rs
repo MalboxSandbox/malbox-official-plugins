@@ -10,6 +10,35 @@ use collector_support::child::Child;
 /// `cape_options` keys that would break attach mode or the side channel.
 const REFUSED_OPTIONS: [&str; 5] = ["free", "manual", "package", "malbox_port", "malbox_token"];
 
+/// `[auxiliary_modules]` keys of CAPE's `auxiliary.conf` without a plugin
+/// parameter, written as off. CAPE's host writes every key, and modules read
+/// each other's: `disguise` fails on a missing `windows_static_route`.
+const UNUSED_AUX: [&str; 23] = [
+    "browser",
+    "browsermonitor",
+    "curtain",
+    "digisig",
+    "during_script",
+    "evtx",
+    "file_pickup",
+    "filecollector",
+    "html_scraper",
+    "human_linux",
+    "network_etw",
+    "permissions",
+    "pre_script",
+    "procmon",
+    "recentfiles",
+    "screenshots_linux",
+    "screenshots_qr",
+    "sysmon_linux",
+    "sysmon_windows",
+    "tracee_linux",
+    "usage",
+    "watchdownloads",
+    "windows_static_route",
+];
+
 /// What `analysis.conf` is rendered from.
 #[derive(Debug)]
 pub struct Conf<'a> {
@@ -73,6 +102,9 @@ pub fn render_conf(c: &Conf<'_>) -> String {
     );
     for (key, enabled) in c.aux {
         conf.push_str(&format!("{key} = {}\n", flag(*enabled)));
+    }
+    for key in UNUSED_AUX {
+        conf.push_str(&format!("{key} = 0\n"));
     }
     conf
 }
@@ -187,8 +219,7 @@ mod tests {
             terminate_processes: false,
             aux: &aux,
         };
-        assert_eq!(
-            render_conf(&input),
+        let mut expected = String::from(
             "[analysis]\n\
              id = +77\n\
              ip = 127.0.0.1\n\
@@ -206,8 +237,12 @@ mod tests {
              terminate_processes = 0\n\
              enable_trim = 0\n\
              screenshots_windows = 1\n\
-             amsi_etw = 0\n"
+             amsi_etw = 0\n",
         );
+        for key in UNUSED_AUX {
+            expected.push_str(&format!("{key} = 0\n"));
+        }
+        assert_eq!(render_conf(&input), expected);
         for id in [0, 1] {
             input.id = id;
             assert_eq!(
