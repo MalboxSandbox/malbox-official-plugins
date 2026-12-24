@@ -408,7 +408,7 @@ fn overview(s: SectionBuilder, a: &Analysis<'_>, shown: (usize, usize)) -> Secti
     }
     if stats.events_truncated {
         s = s.callout(CalloutLevel::Warn, format!(
-            "Normalisation truncated at {} events by the event or memory limit. Only retained events were evaluated.", bundle.events.len()));
+            "Normalisation stopped after keeping {} events of the sample's processes (max_events or max_event_memory_mb). Later events were not evaluated.", bundle.events.len()));
     }
     if stats.truncated_values != 0 {
         s = s.callout(

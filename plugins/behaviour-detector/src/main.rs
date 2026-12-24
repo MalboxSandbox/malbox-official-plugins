@@ -21,7 +21,7 @@ mod sequence;
 mod sigma;
 
 use bundle::Collector;
-use event::{Intake, Note};
+use event::{Intake, Limits, Note};
 use flate2::{Compression, write::GzEncoder};
 use malbox::prelude::*;
 use std::io::{self, BufReader, BufWriter, Write};
@@ -44,10 +44,32 @@ struct Rules {
     sequences: Vec<sequence::Rule>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 struct Params {
     list_out_of_scope: bool,
+    max_events: u64,
+    max_event_memory_mb: u64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            list_out_of_scope: false,
+            max_events: event::DEFAULT_MAX_EVENTS as u64,
+            max_event_memory_mb: event::DEFAULT_MAX_EVENT_MEMORY_MB as u64,
+        }
+    }
+}
+
+impl Params {
+    fn limits(&self) -> Limits {
+        let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).max(1);
+        Limits {
+            events: size(self.max_events),
+            bytes: size(self.max_event_memory_mb).saturating_mul(1 << 20),
+        }
+    }
 }
 
 #[malbox::handlers]
@@ -84,11 +106,17 @@ impl Behaviour {
 
 fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
     let params: Params = ctx.task().parse_params()?;
+    let limits = params.limits();
+    // The recording's files stay in memory beside the events kept from them.
+    let retained = u64::try_from(limits.bytes)
+        .unwrap_or(u64::MAX)
+        .max(bundle::MIN_RETAINED_BYTES);
     ctx.progress(0.05, "reading the collector bundle")?;
     let file = std::fs::File::open(ctx.task().sample_path())?;
     let read = bundle::read(
         BufReader::new(file),
-        bundle::MAX_UNPACKED_BYTES,
+        retained.max(bundle::MAX_UNPACKED_BYTES),
+        retained,
         bundle::wanted,
     );
 
@@ -98,6 +126,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
     let mut outside = |e: &event::Event| rules.sigma.evaluate_event(e, false, &mut outside_hits);
     let normalized = read.and_then(|(collector, files)| {
         let intake = Intake {
+            limits,
             outside: &mut outside,
         };
         match collector {

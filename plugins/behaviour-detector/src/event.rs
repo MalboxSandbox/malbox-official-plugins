@@ -217,13 +217,36 @@ pub struct Stats {
     pub event_bytes: usize,
     /// Events read but not kept: outside the sample's processes.
     pub dropped: u64,
+    #[serde(skip)]
+    pub limits: Limits,
 }
 
-const MAX_EVENTS: usize = 100_000;
-const MAX_EVENT_BYTES: usize = 128 << 20;
+/// Most events kept per bundle, by default (`max_events`).
+pub const DEFAULT_MAX_EVENTS: usize = 2_000_000;
+/// Most memory the kept events of a bundle may hold, in MiB, by default
+/// (`max_event_memory_mb`).
+pub const DEFAULT_MAX_EVENT_MEMORY_MB: usize = 2048;
+
+/// How much of a bundle normalisation keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub events: usize,
+    /// Estimated heap bytes of the kept events.
+    pub bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            events: DEFAULT_MAX_EVENTS,
+            bytes: DEFAULT_MAX_EVENT_MEMORY_MB << 20,
+        }
+    }
+}
 
 /// What a normaliser is given besides the bundle.
 pub struct Intake<'a> {
+    pub limits: Limits,
     /// Sees each event read but not kept because it is not the sample's,
     /// in reading order.
     pub outside: &'a mut dyn FnMut(&Event),
@@ -231,8 +254,12 @@ pub struct Intake<'a> {
 
 #[cfg(test)]
 impl<'a> Intake<'a> {
+    /// Default limits.
     pub(crate) fn test(outside: &'a mut dyn FnMut(&Event)) -> Self {
-        Self { outside }
+        Self {
+            limits: Limits::default(),
+            outside,
+        }
     }
 }
 
@@ -262,7 +289,8 @@ impl Stats {
         let bytes = size_of::<Event>()
             + event.routes.capacity() * size_of::<Route>()
             + field_bytes(&event.fields);
-        if index >= MAX_EVENTS || bytes > MAX_EVENT_BYTES - self.event_bytes {
+        if index >= self.limits.events || bytes > self.limits.bytes.saturating_sub(self.event_bytes)
+        {
             self.events_truncated = true;
             return false;
         }
@@ -394,11 +422,20 @@ mod tests {
     #[test]
     fn normalisation_bounds_both_count_and_resident_fields() {
         let e = crate::scope::tests::event(1, Kind::Other, 1, serde_json::json!({"a": ["x"]}));
-        let mut stats = Stats::default();
-        assert!(!stats.admit(MAX_EVENTS, &e));
+        let limits = Limits {
+            events: 10,
+            bytes: 1 << 20,
+        };
+        let mut stats = Stats {
+            limits,
+            ..Stats::default()
+        };
+        assert!(stats.admit(9, &e));
+        assert!(!stats.admit(10, &e));
         assert!(stats.events_truncated);
         let mut stats = Stats {
-            event_bytes: MAX_EVENT_BYTES - size_of::<Event>(),
+            limits,
+            event_bytes: limits.bytes - size_of::<Event>(),
             ..Stats::default()
         };
         assert!(!stats.admit(0, &e));

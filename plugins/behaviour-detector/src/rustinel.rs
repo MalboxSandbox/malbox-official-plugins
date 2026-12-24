@@ -49,7 +49,10 @@ pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
         None => return Err("malbox.json missing from the bundle".into()),
     };
     let mut notes = Vec::new();
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        limits: intake.limits,
+        ..Stats::default()
+    };
 
     match files.get("rec.manifest.json") {
         None => notes.push(Note::new(

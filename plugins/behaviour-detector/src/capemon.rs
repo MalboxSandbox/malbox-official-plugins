@@ -62,6 +62,7 @@ pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
                 .count() as u64
         }),
+        limits: intake.limits,
         ..Stats::default()
     };
     let start_ms = meta.started_ms().unwrap_or(0);

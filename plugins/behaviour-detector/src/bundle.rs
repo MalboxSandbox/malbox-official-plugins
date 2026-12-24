@@ -9,10 +9,11 @@ use std::io::{self, Read};
 pub const RUSTINEL_MAGIC: &[u8; 8] = b"MBXRSTL\x01";
 /// Bundle of `cape-monitor`.
 pub const CAPE_MAGIC: &[u8; 8] = b"MBXCAPE\x01";
-/// Largest uncompressed bundle content read.
+/// Largest uncompressed bundle content read, at least.
 pub const MAX_UNPACKED_BYTES: u64 = 2 << 30;
-// Only recording and log members need to remain resident during normalisation.
-const MAX_RETAINED_BYTES: u64 = 512 << 20;
+/// Recording and log members held in memory during normalisation, at
+/// least; more when the event memory limit is higher.
+pub const MIN_RETAINED_BYTES: u64 = 512 << 20;
 /// CAPE's `malbox.json` lists up to 4093 escaped upload paths and hashes.
 const MAX_META_BYTES: u64 = 8 << 20;
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
@@ -54,10 +55,12 @@ pub fn collector(magic: &[u8]) -> Option<Collector> {
 }
 
 /// Read the magic, then unpack the members `keep` selects, refusing
-/// bundles whose entire decompressed tar exceeds `limit` bytes.
+/// bundles whose entire decompressed tar exceeds `limit` bytes or whose
+/// selected members exceed `retained` bytes.
 pub fn read(
     mut reader: impl Read,
     limit: u64,
+    retained: u64,
     keep: impl Fn(Collector, &str) -> bool,
 ) -> Result<(Collector, Files), String> {
     let mut magic = [0u8; 8];
@@ -88,7 +91,7 @@ pub fn read(
             continue;
         }
         total = total.saturating_add(entry.size());
-        if total > MAX_RETAINED_BYTES.min(limit) || files.len() == MAX_FILES {
+        if total > retained.min(limit) || files.len() == MAX_FILES {
             return Err("bundle exceeds the retained data limit".into());
         }
         let metadata_limit = match path {
@@ -158,7 +161,13 @@ pub(crate) mod tests {
                 ("shots/0001.jpg", b"jpg"),
             ],
         );
-        let (collector, files) = read(data.as_slice(), MAX_UNPACKED_BYTES, wanted).unwrap();
+        let (collector, files) = read(
+            data.as_slice(),
+            MAX_UNPACKED_BYTES,
+            MIN_RETAINED_BYTES,
+            wanted,
+        )
+        .unwrap();
         assert_eq!(collector, Collector::Capemon);
         assert_eq!(
             files.keys().collect::<Vec<_>>(),
@@ -181,23 +190,36 @@ pub(crate) mod tests {
             tar.append_data(&mut header, "extra", &[0u8; 1024][..])
                 .unwrap();
             let data = tar.into_inner().unwrap().finish().unwrap();
-            let err = read(data.as_slice(), 1024, wanted).unwrap_err();
+            let err = read(data.as_slice(), 1024, MIN_RETAINED_BYTES, wanted).unwrap_err();
             assert!(err.contains("exceeds"), "{kind:?}: {err}");
         }
         let data = bundle(CAPE_MAGIC, &[("unused", &[0; 512])]);
         for limit in [512, 1024, 1536, 2047] {
-            let err = read(data.as_slice(), limit, wanted).unwrap_err();
+            let err = read(data.as_slice(), limit, MIN_RETAINED_BYTES, wanted).unwrap_err();
             assert!(err.contains("exceeds"), "{limit}: {err}");
         }
-        assert!(read(data.as_slice(), 2048, wanted).unwrap().1.is_empty());
+        assert!(
+            read(data.as_slice(), 2048, MIN_RETAINED_BYTES, wanted)
+                .unwrap()
+                .1
+                .is_empty()
+        );
     }
 
     #[test]
     fn refuses_unknown_magic_and_oversized_content() {
         let data = bundle(b"MBXXXXX\x01", &[("malbox.json", b"{}")]);
-        assert!(read(data.as_slice(), MAX_UNPACKED_BYTES, wanted).is_err());
+        assert!(
+            read(
+                data.as_slice(),
+                MAX_UNPACKED_BYTES,
+                MIN_RETAINED_BYTES,
+                wanted
+            )
+            .is_err()
+        );
         let data = bundle(RUSTINEL_MAGIC, &[("rec.ndjson", &[b'a'; 100])]);
-        let err = read(data.as_slice(), 50, wanted).unwrap_err();
+        let err = read(data.as_slice(), 50, MIN_RETAINED_BYTES, wanted).unwrap_err();
         assert!(err.contains("exceeds"), "{err}");
     }
 }
