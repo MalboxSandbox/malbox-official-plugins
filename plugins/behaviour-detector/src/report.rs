@@ -66,7 +66,7 @@ struct Detections<'a> {
     sequence: &'a [SeqHit],
     sequence_total: usize,
     truncated: bool,
-    events: usize,
+    events: u64,
     events_truncated: bool,
     #[serde(flatten)]
     score: Score,
@@ -87,7 +87,7 @@ pub fn results(a: &Analysis<'_>) -> Result<[PluginResult; 2]> {
         sequence: &a.sequence[..a.sequence.len().min(SEQUENCE_HIT_LIMIT)],
         sequence_total: a.sequence.len(),
         truncated: a.sigma.total > a.sigma.hits.len() || a.sequence.len() > SEQUENCE_HIT_LIMIT,
-        events: a.bundle.events.len(),
+        events: a.bundle.total_events(),
         events_truncated: a.bundle.stats.events_truncated,
         score: a.score,
     };
@@ -348,7 +348,7 @@ fn summary(a: &Analysis<'_>) -> String {
         rules.len(),
         a.sigma.in_scope,
         a.sequence.len(),
-        a.bundle.events.len(),
+        a.bundle.total_events(),
         a.score.score
     )
 }
@@ -365,8 +365,11 @@ fn overview(s: SectionBuilder, a: &Analysis<'_>, shown: (usize, usize)) -> Secti
             },
         ),
         kv("Collector version", display(bundle.collector_version())),
-        kv("Events", bundle.events.len()),
-        kv("Out-of-scope events", a.scope.out_of_scope()),
+        kv("Events", bundle.total_events()),
+        kv(
+            "Out-of-scope events",
+            a.scope.out_of_scope() as u64 + stats.dropped,
+        ),
     ];
     match bundle.source {
         Source::Rustinel => {

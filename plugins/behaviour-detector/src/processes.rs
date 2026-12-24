@@ -282,10 +282,13 @@ fn add_detections(a: &Analysis<'_>, by_pid: &mut HashMap<u32, Details>, names: &
     let mut seen = HashSet::new();
     let mut detections: Vec<(u32, Action)> = Vec::new();
     for hit in a.sigma.hits.iter().filter(|h| h.in_scope) {
-        let event = usize::try_from(hit.event_seq)
+        // Kept events are in `seq` order; events not kept leave gaps.
+        let event = a
+            .bundle
+            .events
+            .binary_search_by_key(&hit.event_seq, |e| e.seq)
             .ok()
-            .and_then(|i| a.bundle.events.get(i))
-            .filter(|e| e.seq == hit.event_seq);
+            .map(|i| &a.bundle.events[i]);
         let (actor, target) = match event {
             Some(e) => subject(e, hit.pid, names),
             None => (hit.pid, None),

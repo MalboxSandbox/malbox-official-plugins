@@ -215,10 +215,26 @@ pub struct Stats {
     pub truncated_values: u64,
     pub events_truncated: bool,
     pub event_bytes: usize,
+    /// Events read but not kept: outside the sample's processes.
+    pub dropped: u64,
 }
 
 const MAX_EVENTS: usize = 100_000;
 const MAX_EVENT_BYTES: usize = 128 << 20;
+
+/// What a normaliser is given besides the bundle.
+pub struct Intake<'a> {
+    /// Sees each event read but not kept because it is not the sample's,
+    /// in reading order.
+    pub outside: &'a mut dyn FnMut(&Event),
+}
+
+#[cfg(test)]
+impl<'a> Intake<'a> {
+    pub(crate) fn test(outside: &'a mut dyn FnMut(&Event)) -> Self {
+        Self { outside }
+    }
+}
 
 // Charge owned heap storage as well as payload bytes. In particular a tiny
 // JSON object may allocate a whole B-tree node and BSON stream definitions
@@ -266,6 +282,11 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    /// Events read, kept or not.
+    pub fn total_events(&self) -> u64 {
+        self.events.len() as u64 + self.stats.dropped
+    }
+
     pub fn collector_version(&self) -> &str {
         match self.source {
             Source::Rustinel => self.meta.rustinel_version.as_deref(),

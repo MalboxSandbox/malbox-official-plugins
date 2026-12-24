@@ -5,14 +5,15 @@
 
 use crate::bundle::Files;
 use crate::event::{
-    Bundle, Event, Kind, Meta, Note, Route, Source, Stats, normalize_registry, value_text,
+    Bundle, Event, Intake, Kind, Meta, Note, Route, Source, Stats, normalize_registry, value_text,
     value_u32,
 };
+use crate::scope::followed;
 use bson::RawDocument;
 use bson::raw::RawBsonRef;
 use malbox::prelude::CalloutLevel;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Largest BSON record read; a larger length ends the stream.
 const MAX_FRAME_BYTES: usize = 20 << 20;
@@ -50,7 +51,7 @@ struct Pending {
     announced_pid: Option<u32>,
 }
 
-pub fn normalize(files: &Files) -> Result<Bundle, String> {
+pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
     let meta: Meta = match files.get("malbox.json") {
         Some(data) => serde_json::from_slice(data).map_err(|e| format!("malbox.json: {e}"))?,
         None => return Err("malbox.json missing from the bundle".into()),
@@ -64,30 +65,41 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
         ..Stats::default()
     };
     let start_ms = meta.started_ms().unwrap_or(0);
+    let streams: BTreeMap<u32, &Vec<u8>> = files
+        .iter()
+        .filter_map(|(path, data)| {
+            let pid = path
+                .strip_prefix("logs/")
+                .and_then(|name| name.strip_suffix(".bson"))
+                .and_then(|stem| stem.parse::<u32>().ok())?;
+            Some((pid, data))
+        })
+        .collect();
+    stats.streams = streams.len() as u64;
+
+    // Keep the streams of the sample's processes: the roots', then those of
+    // the processes they create or inject into. CAPE also monitors what the
+    // services it hooks start; those streams are not the sample's. Without
+    // roots nothing tells them apart, and every stream is kept.
+    let mut queued: HashSet<u32> = if meta.roots.is_empty() {
+        streams.keys().copied().collect()
+    } else {
+        meta.roots
+            .iter()
+            .map(|root| root.pid)
+            .filter(|pid| streams.contains_key(pid))
+            .collect()
+    };
+    let mut order: VecDeque<u32> = streams
+        .keys()
+        .copied()
+        .filter(|pid| queued.contains(pid))
+        .collect();
     let mut pending = Vec::new();
     let mut created = HashSet::new();
-    for (path, data) in files {
-        let Some(pid) = path
-            .strip_prefix("logs/")
-            .and_then(|name| name.strip_suffix(".bson"))
-            .and_then(|stem| stem.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        stats.streams += 1;
-        let image = meta
-            .roots
-            .iter()
-            .find(|root| root.pid == pid)
-            .and_then(|root| root.image.clone());
-        let mut stream = Stream {
-            pid,
-            image,
-            first_seen_ms: None,
-            apis: HashMap::new(),
-            definition_bytes: 0,
-        };
-        let complete = read_stream(data, |doc| {
+    while let Some(pid) = order.pop_front() {
+        let mut stream = Stream::new(pid, &meta);
+        let complete = read_stream(streams[&pid], |doc| {
             let from = pending.len();
             handle(doc, &mut stream, start_ms, &mut stats, &mut pending);
             for index in from..pending.len() {
@@ -98,6 +110,12 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
                 }
                 if item.event.kind == Kind::ProcessCreation && item.announced_pid.is_none() {
                     created.extend(item.event.pid);
+                }
+                if let Some(next) = followed(&item.event, pid)
+                    && streams.contains_key(&next)
+                    && queued.insert(next)
+                {
+                    order.push_back(next);
                 }
             }
             !stats.events_truncated
@@ -117,6 +135,27 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
         event.seq = seq as u64;
     }
 
+    // The other streams are evaluated as they are read, then dropped.
+    let mut seq = events.len() as u64;
+    let outside = intake.outside;
+    for (&pid, data) in streams.iter().filter(|(pid, _)| !queued.contains(pid)) {
+        let mut stream = Stream::new(pid, &meta);
+        let mut read = Vec::new();
+        let complete = read_stream(data, |doc| {
+            handle(doc, &mut stream, start_ms, &mut stats, &mut read);
+            for mut item in read.drain(..) {
+                item.event.seq = seq;
+                seq += 1;
+                stats.dropped += 1;
+                outside(&item.event);
+            }
+            true
+        });
+        if !complete {
+            stats.truncated_streams += 1;
+        }
+    }
+
     let notes = notes(&meta, &stats);
     Ok(Bundle {
         source: Source::Capemon,
@@ -125,6 +164,22 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
         notes,
         stats,
     })
+}
+
+impl Stream {
+    fn new(pid: u32, meta: &Meta) -> Self {
+        Self {
+            pid,
+            image: meta
+                .roots
+                .iter()
+                .find(|root| root.pid == pid)
+                .and_then(|root| root.image.clone()),
+            first_seen_ms: None,
+            apis: HashMap::new(),
+            definition_bytes: 0,
+        }
+    }
 }
 
 fn notes(meta: &Meta, stats: &Stats) -> Vec<Note> {
@@ -648,7 +703,11 @@ mod tests {
 
     #[test]
     fn calls_become_api_call_events() {
-        let bundle = normalize(&files(&[(42, stream(&write_memory()))])).unwrap();
+        let bundle = normalize(
+            &files(&[(42, stream(&write_memory()))]),
+            Intake::test(&mut |_| {}),
+        )
+        .unwrap();
         assert_eq!(bundle.events.len(), 1);
         let call = &bundle.events[0];
         assert_eq!(call.kind, Kind::ApiCall);
@@ -677,7 +736,7 @@ mod tests {
             doc! {"type": "info", "I": 1, "name": "test", "args": ["array", "doc"]},
             doc! {"I": 1, "args": [array, object.clone()], "aux": {"extra": object, "flat": 3}},
         ]);
-        let bundle = normalize(&files(&[(42, data)])).unwrap();
+        let bundle = normalize(&files(&[(42, data)]), Intake::test(&mut |_| {})).unwrap();
         assert_eq!(bundle.stats.truncated_values, 3);
         let args = &bundle.events[0].fields["Arguments"];
         assert_eq!(args["flat"], 3);
@@ -697,7 +756,7 @@ mod tests {
     fn extreme_offsets_do_not_wrap_to_earlier_times() {
         let mut docs = write_memory();
         docs[1].insert("t", i64::MAX);
-        let bundle = normalize(&files(&[(42, stream(&docs))])).unwrap();
+        let bundle = normalize(&files(&[(42, stream(&docs))]), Intake::test(&mut |_| {})).unwrap();
         assert_eq!(bundle.events[0].ts_ms, i64::MAX);
     }
 
@@ -706,7 +765,7 @@ mod tests {
         let mut data = stream(&write_memory());
         let extra = doc! { "I": 1, "args": [-1, 1, 0] }.to_vec().unwrap();
         data.extend_from_slice(&extra[..extra.len() - 3]);
-        let bundle = normalize(&files(&[(42, data)])).unwrap();
+        let bundle = normalize(&files(&[(42, data)]), Intake::test(&mut |_| {})).unwrap();
         assert_eq!(bundle.events.len(), 1);
         assert_eq!(bundle.stats.truncated_streams, 1);
         assert!(bundle.notes.iter().any(|n| n.level == CalloutLevel::Warn));
@@ -715,13 +774,13 @@ mod tests {
     #[test]
     fn unknown_index_is_counted() {
         let data = stream(&[doc! { "I": 9, "args": [1, 0] }]);
-        let bundle = normalize(&files(&[(42, data)])).unwrap();
+        let bundle = normalize(&files(&[(42, data)]), Intake::test(&mut |_| {})).unwrap();
         assert!(bundle.events.is_empty());
         assert_eq!(bundle.stats.unknown_index, 1);
     }
 
-    #[test]
-    fn process_announcement_and_derived_events() {
+    /// The streams of a sample (pid 42) that starts pid 43, and of pid 43.
+    fn sample_and_child() -> (Vec<u8>, Vec<u8>) {
         // 2026-12-21T10:00:00Z as FILETIME, halves as signed 32-bit values.
         let filetime: u64 = (1_766_311_200_000 + 11_644_473_600_000) * 10_000;
         let low = u32::try_from(filetime & u64::from(u32::MAX))
@@ -756,7 +815,36 @@ mod tests {
             },
             doc! { "I": 0, "t": 0, "args": [1, 0, low, high, 43, 42, "C:\\x\\a.exe"] },
         ]);
-        let bundle = normalize(&files(&[(42, parent), (43, child)])).unwrap();
+        (parent, child)
+    }
+
+    #[test]
+    fn streams_the_sample_never_reaches_are_evaluated_but_not_kept() {
+        let (parent, child) = sample_and_child();
+        let mut files = files(&[(42, parent), (43, child), (99, stream(&write_memory()))]);
+        files.insert(
+            "malbox.json".into(),
+            br#"{"collector":"capemon","started_at":"2026-12-21T10:00:00Z","roots":[{"pid":42}]}"#
+                .to_vec(),
+        );
+        let mut outside = Vec::new();
+        let bundle =
+            normalize(&files, Intake::test(&mut |e| outside.push((e.pid, e.seq)))).unwrap();
+        assert!(bundle.events.iter().all(|e| matches!(e.pid, Some(42 | 43))));
+        assert!(bundle.events.iter().any(|e| e.pid == Some(43)));
+        assert_eq!(outside, [(Some(99), bundle.events.len() as u64)]);
+        assert_eq!(bundle.stats.dropped, 1);
+        assert_eq!(bundle.stats.streams, 3);
+    }
+
+    #[test]
+    fn process_announcement_and_derived_events() {
+        let (parent, child) = sample_and_child();
+        let bundle = normalize(
+            &files(&[(42, parent), (43, child)]),
+            Intake::test(&mut |_| {}),
+        )
+        .unwrap();
         let creations: Vec<_> = bundle
             .events
             .iter()

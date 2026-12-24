@@ -21,7 +21,7 @@ mod sequence;
 mod sigma;
 
 use bundle::Collector;
-use event::Note;
+use event::{Intake, Note};
 use flate2::{Compression, write::GzEncoder};
 use malbox::prelude::*;
 use std::io::{self, BufReader, BufWriter, Write};
@@ -91,9 +91,19 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
         bundle::MAX_UNPACKED_BYTES,
         bundle::wanted,
     );
-    let normalized = read.and_then(|(collector, files)| match collector {
-        Collector::Rustinel => rustinel::normalize(&files),
-        Collector::Capemon => capemon::normalize(&files),
+
+    // Events outside the sample's processes are evaluated as they are read
+    // and not kept.
+    let mut outside_hits = sigma::SigmaMatches::default();
+    let mut outside = |e: &event::Event| rules.sigma.evaluate_event(e, false, &mut outside_hits);
+    let normalized = read.and_then(|(collector, files)| {
+        let intake = Intake {
+            outside: &mut outside,
+        };
+        match collector {
+            Collector::Rustinel => rustinel::normalize(&files, intake),
+            Collector::Capemon => capemon::normalize(&files, intake),
+        }
     });
     let bundle = match normalized {
         Ok(bundle) => bundle,
@@ -107,7 +117,8 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
 
     ctx.progress(0.3, "evaluating rules")?;
     let scope = scope::compute(&bundle);
-    let sigma_hits = rules.sigma.evaluate(&bundle.events, &scope);
+    let mut sigma_hits = rules.sigma.evaluate(&bundle.events, &scope);
+    sigma_hits.merge_outside(outside_hits);
     let sequence_hits = sequence::run(&rules.sequences, &bundle.events, &scope);
     let score = score::score(
         sigma_hits.rules.values().map(|r| &r.first),
@@ -160,6 +171,7 @@ fn analyze(ctx: &Context, rules: &Rules) -> Result<()> {
     info!(
         task_id = ctx.task().id(),
         events = bundle.events.len(),
+        dropped = bundle.stats.dropped,
         sigma = sigma_hits.total,
         sequences = sequence_hits.len(),
         score = score.score,

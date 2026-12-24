@@ -1,6 +1,6 @@
 //! The sample's process set: which events belong to the sample.
 
-use crate::event::{Bundle, Event, Kind, Source, basename, value_u32};
+use crate::event::{Bundle, Event, Kind, Meta, Source, basename, value_u32};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -64,6 +64,19 @@ pub fn compute(bundle: &Bundle) -> Scope {
         Source::Capemon => monitored(&bundle.events),
         Source::Rustinel => rustinel(bundle),
     }
+}
+
+/// The process a capemon event of stream `pid` leads to: a child it
+/// created, or a process it injected into.
+pub fn followed(event: &Event, pid: u32) -> Option<u32> {
+    let next = match event.kind {
+        Kind::ProcessCreation => event
+            .pid
+            .filter(|_| event.pid_field("ParentProcessId") == Some(pid)),
+        Kind::ApiCall => injection_target(event),
+        _ => None,
+    }?;
+    (next != pid && !KERNEL_PIDS.contains(&next)).then_some(next)
 }
 
 /// The process another one injected into, from a successful capemon call.
@@ -189,76 +202,89 @@ fn monitored(events: &[Event]) -> Scope {
 }
 
 fn rustinel(bundle: &Bundle) -> Scope {
-    let events = &bundle.events;
-    let excluded: HashSet<u32> = bundle.meta.plugin_pids.iter().copied().collect();
-    let roots: Vec<_> = bundle
-        .meta
-        .roots
-        .iter()
-        .filter(|r| !excluded.contains(&r.pid))
-        .collect();
-    let sample_name = bundle.meta.sample_name.as_deref().filter(|n| !n.is_empty());
-    let named = |event: &Event| {
-        sample_name.is_some_and(|name| {
+    let mut set = RustinelSet::new(&bundle.meta);
+    let in_scope = bundle.events.iter().map(|e| set.observe(e)).collect();
+    let (members, fallback) = set.finish();
+    Scope {
+        in_scope,
+        fallback,
+        members,
+    }
+}
+
+/// The sample's processes in a Rustinel recording, followed event by event
+/// in recording order, so a reader can tell each event apart as it reads.
+pub struct RustinelSet {
+    excluded: HashSet<u32>,
+    sample_name: Option<String>,
+    /// No roots: the sample's processes are found by image name.
+    by_name: bool,
+    members: Vec<Member>,
+    /// Active members, by pid.
+    active: HashMap<u32, usize>,
+    /// Pids whose current membership came from a creation event the
+    /// recording holds.
+    created: HashSet<u32>,
+}
+
+impl RustinelSet {
+    pub fn new(meta: &Meta) -> Self {
+        let excluded: HashSet<u32> = meta.plugin_pids.iter().copied().collect();
+        let mut set = Self {
+            sample_name: meta.sample_name.clone().filter(|n| !n.is_empty()),
+            by_name: true,
+            members: Vec::new(),
+            active: HashMap::new(),
+            created: HashSet::new(),
+            excluded,
+        };
+        for root in meta.roots.iter().filter(|r| !set.excluded.contains(&r.pid)) {
+            set.by_name = false;
+            set.active.insert(root.pid, set.members.len());
+            set.members.push(Member {
+                pid: root.pid,
+                image: root.image.clone(),
+                parent: None,
+                injected: false,
+            });
+        }
+        set
+    }
+
+    fn named(&self, event: &Event) -> bool {
+        self.sample_name.as_deref().is_some_and(|name| {
             event
                 .text("Image")
                 .is_some_and(|image| basename(&image).eq_ignore_ascii_case(name))
         })
-    };
-    let by_name = roots.is_empty();
-    if by_name
-        && !events
-            .iter()
-            .any(|e| e.kind == Kind::ProcessCreation && named(e))
-    {
-        return Scope {
-            in_scope: vec![false; events.len()],
-            fallback: true,
-            members: Vec::new(),
-        };
     }
 
-    let mut members = Vec::new();
-    // Active members, and the pids whose current membership came from a
-    // creation event the recording holds.
-    let mut active: HashMap<u32, usize> = HashMap::new();
-    let mut created: HashSet<u32> = HashSet::new();
-    for root in &roots {
-        active.insert(root.pid, members.len());
-        members.push(Member {
-            pid: root.pid,
-            image: root.image.clone(),
-            parent: None,
-            injected: false,
-        });
-    }
-
-    let mut in_scope = Vec::with_capacity(events.len());
-    for event in events {
+    /// Whether `event` comes from the set, once the set took it in.
+    pub fn observe(&mut self, event: &Event) -> bool {
         match event.kind {
             Kind::ProcessCreation => {
-                if let Some(child) = event.pid.filter(|pid| !excluded.contains(pid)) {
+                if let Some(child) = event.pid.filter(|pid| !self.excluded.contains(pid)) {
                     let parent = event.pid_field("ParentProcessId");
-                    let joins = parent.is_some_and(|p| active.contains_key(&p))
-                        || (by_name && named(event));
+                    let joins = parent.is_some_and(|p| self.active.contains_key(&p))
+                        || (self.by_name && self.named(event));
                     if joins {
-                        active.insert(child, members.len());
-                        created.insert(child);
-                        members.push(Member {
+                        self.active.insert(child, self.members.len());
+                        self.created.insert(child);
+                        self.members.push(Member {
                             pid: child,
                             image: event.text("Image"),
                             parent,
                             injected: false,
                         });
-                    } else if let Some(&slot) = active.get(&child) {
-                        if created.contains(&child) {
+                    } else if let Some(&slot) = self.active.get(&child) {
+                        if self.created.contains(&child) {
                             // A new process reusing a member's pid.
-                            active.remove(&child);
-                            created.remove(&child);
+                            self.active.remove(&child);
+                            self.created.remove(&child);
                         } else {
                             // The root's own creation: learn its image and parent.
-                            created.insert(child);
-                            let member = &mut members[slot];
+                            self.created.insert(child);
+                            let member = &mut self.members[slot];
                             member.parent = parent;
                             if member.image.is_none() {
                                 member.image = event.text("Image");
@@ -271,14 +297,14 @@ fn rustinel(bundle: &Bundle) -> Scope {
                 let source = event.pid_field("SourceProcessId").or(event.pid);
                 let target = event.fields.get("TargetProcessId").and_then(value_u32);
                 if let (Some(source), Some(target)) = (source, target)
-                    && active.contains_key(&source)
-                    && !active.contains_key(&target)
-                    && !excluded.contains(&target)
+                    && self.active.contains_key(&source)
+                    && !self.active.contains_key(&target)
+                    && !self.excluded.contains(&target)
                     && !KERNEL_PIDS.contains(&target)
                 {
-                    active.insert(target, members.len());
-                    created.insert(target);
-                    members.push(Member {
+                    self.active.insert(target, self.members.len());
+                    self.created.insert(target);
+                    self.members.push(Member {
                         pid: target,
                         image: event.text("TargetImage"),
                         parent: Some(source),
@@ -288,20 +314,22 @@ fn rustinel(bundle: &Bundle) -> Scope {
             }
             _ => {}
         }
-        let member = event.pid.is_some_and(|pid| active.contains_key(&pid));
-        in_scope.push(member);
+        let member = event.pid.is_some_and(|pid| self.active.contains_key(&pid));
         if member
             && event.kind == Kind::ProcessExit
             && let Some(pid) = event.pid
         {
-            active.remove(&pid);
-            created.remove(&pid);
+            self.active.remove(&pid);
+            self.created.remove(&pid);
         }
+        member
     }
-    Scope {
-        in_scope,
-        fallback: false,
-        members,
+
+    /// The members in the order they joined, and whether nothing identified
+    /// the sample's processes.
+    pub fn finish(self) -> (Vec<Member>, bool) {
+        let fallback = self.by_name && self.members.is_empty();
+        (self.members, fallback)
     }
 }
 

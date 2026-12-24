@@ -45,6 +45,17 @@ pub struct RuleMatches {
 }
 
 impl SigmaMatches {
+    /// Adds the matches of events outside the sample's processes after this
+    /// set's own, so they never take the detail slots of in-scope matches.
+    pub fn merge_outside(&mut self, outside: Self) {
+        debug_assert_eq!(outside.in_scope, 0);
+        let unlisted = outside.total - outside.hits.len();
+        for hit in outside.hits {
+            self.record(hit);
+        }
+        self.total += unlisted;
+    }
+
     fn record(&mut self, hit: SigmaHit) {
         self.total += 1;
         if hit.in_scope {
@@ -204,40 +215,45 @@ impl SigmaRules {
     /// Matches of every event on each of its routes, one per rule and event.
     pub fn evaluate(&self, events: &[Event], scope: &Scope) -> SigmaMatches {
         let mut hits = SigmaMatches::default();
-        let mut seen = HashSet::new();
         for (index, event) in events.iter().enumerate() {
-            if event.routes.is_empty() {
-                continue;
-            }
-            seen.clear();
-            let fields = JsonEvent::borrow(&event.fields);
-            for route in &event.routes {
-                let logsource = LogSource {
-                    product: Some(event.product.into()),
-                    category: route.category.map(str::to_owned),
-                    service: route.service.map(str::to_owned),
-                    ..LogSource::default()
-                };
-                for result in self.engine.evaluate_with_logsource(&fields, &logsource) {
-                    let header = result.header;
-                    let rule_id = header.rule_id.unwrap_or_else(|| header.rule_title.clone());
-                    if event.routes.len() > 1 && !seen.insert(rule_id.clone()) {
-                        continue;
-                    }
-                    hits.record(SigmaHit {
-                        rule_id,
-                        title: header.rule_title,
-                        level: header.level.map_or(Level::Medium, level),
-                        tags: header.tags,
-                        event_seq: event.seq,
-                        pid: event.pid,
-                        ts_ms: event.ts_ms,
-                        in_scope: !scope.fallback && scope.contains(index),
-                    });
-                }
-            }
+            self.evaluate_event(event, !scope.fallback && scope.contains(index), &mut hits);
         }
         hits
+    }
+
+    /// Adds the matches of one event on each of its routes to `hits`, one
+    /// per rule.
+    pub fn evaluate_event(&self, event: &Event, in_scope: bool, hits: &mut SigmaMatches) {
+        if event.routes.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let fields = JsonEvent::borrow(&event.fields);
+        for route in &event.routes {
+            let logsource = LogSource {
+                product: Some(event.product.into()),
+                category: route.category.map(str::to_owned),
+                service: route.service.map(str::to_owned),
+                ..LogSource::default()
+            };
+            for result in self.engine.evaluate_with_logsource(&fields, &logsource) {
+                let header = result.header;
+                let rule_id = header.rule_id.unwrap_or_else(|| header.rule_title.clone());
+                if event.routes.len() > 1 && !seen.insert(rule_id.clone()) {
+                    continue;
+                }
+                hits.record(SigmaHit {
+                    rule_id,
+                    title: header.rule_title,
+                    level: header.level.map_or(Level::Medium, level),
+                    tags: header.tags,
+                    event_seq: event.seq,
+                    pid: event.pid,
+                    ts_ms: event.ts_ms,
+                    in_scope,
+                });
+            }
+        }
     }
 }
 
@@ -356,9 +372,15 @@ level: high
             ("malbox.json".into(), b"{}".to_vec()),
             ("rec.ndjson".into(), br#"{"timestamp":"2026-01-01T00:00:00Z","platform":"windows","category":"Security","event_id":4624,"opcode":0,"fields":{"category":"process_creation"}}"#.to_vec()),
         ]);
-        let bundle = crate::rustinel::normalize(&files).unwrap();
-        let scope = crate::scope::compute(&bundle);
-        let matches = loader.finish().evaluate(&bundle.events, &scope);
+        // Nothing identifies the sample's processes: the event is not kept,
+        // only evaluated as it is read.
+        let rules = loader.finish();
+        let mut matches = SigmaMatches::default();
+        let mut outside = |e: &Event| rules.evaluate_event(e, false, &mut matches);
+        let bundle =
+            crate::rustinel::normalize(&files, crate::event::Intake::test(&mut outside)).unwrap();
+        assert!(bundle.events.is_empty());
+        assert_eq!(bundle.stats.dropped, 1);
         assert_eq!(matches.total, 1);
         assert_eq!(matches.hits[0].title, "service: security");
         assert_eq!(matches.in_scope, 0);

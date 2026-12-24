@@ -3,9 +3,11 @@
 
 use crate::bundle::Files;
 use crate::event::{
-    Bundle, Event, Meta, Note, Source, Stats, normalize_registry, parse_rfc3339_ms, value_u32,
+    Bundle, Event, Intake, Meta, Note, Source, Stats, normalize_registry, parse_rfc3339_ms,
+    value_u32,
 };
 use crate::routes;
+use crate::scope::RustinelSet;
 use malbox::prelude::CalloutLevel;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -41,7 +43,7 @@ struct Counts {
     source_lost: u64,
 }
 
-pub fn normalize(files: &Files) -> Result<Bundle, String> {
+pub fn normalize(files: &Files, intake: Intake<'_>) -> Result<Bundle, String> {
     let meta: Meta = match files.get("malbox.json") {
         Some(data) => serde_json::from_slice(data).map_err(|e| format!("malbox.json: {e}"))?,
         None => return Err("malbox.json missing from the bundle".into()),
@@ -86,12 +88,7 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
 
     let mut events = Vec::new();
     match files.get("rec.ndjson") {
-        Some(data) => read_lines(
-            data,
-            meta.started_ms().unwrap_or(0),
-            &mut events,
-            &mut stats,
-        ),
+        Some(data) => read_lines(data, &meta, &mut events, &mut stats, intake.outside),
         None => notes.push(Note::new(
             CalloutLevel::Warn,
             "recording rec.ndjson missing",
@@ -116,8 +113,18 @@ pub fn normalize(files: &Files) -> Result<Bundle, String> {
     })
 }
 
-fn read_lines(data: &[u8], start_ms: i64, events: &mut Vec<Event>, stats: &mut Stats) {
-    let mut last_ts = start_ms;
+/// Keep the events of the sample's processes, decided in recording order;
+/// hand every other event to `outside`. `seq` numbers every event read.
+fn read_lines(
+    data: &[u8],
+    meta: &Meta,
+    events: &mut Vec<Event>,
+    stats: &mut Stats,
+    outside: &mut dyn FnMut(&Event),
+) {
+    let mut set = RustinelSet::new(meta);
+    let mut seq = 0u64;
+    let mut last_ts = meta.started_ms().unwrap_or(0);
     for line in data.split(|b| *b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -152,7 +159,7 @@ fn read_lines(data: &[u8], start_ms: i64, events: &mut Vec<Event>, stats: &mut S
             .find_map(|name| fields.get(*name).and_then(value_u32));
         let tid = fields.get("ThreadId").and_then(value_u32);
         let event = Event {
-            seq: events.len() as u64,
+            seq,
             ts_ms,
             source: Source::Rustinel,
             kind,
@@ -162,6 +169,12 @@ fn read_lines(data: &[u8], start_ms: i64, events: &mut Vec<Event>, stats: &mut S
             tid,
             fields: Value::Object(fields),
         };
+        seq += 1;
+        if !set.observe(&event) {
+            stats.dropped += 1;
+            outside(&event);
+            continue;
+        }
         if !stats.admit(events.len(), &event) {
             break;
         }
@@ -201,7 +214,7 @@ mod tests {
 
         let manifest =
             r#"{"status":"complete","events":{"received":3,"written":3,"lost":0,"source_lost":0}}"#;
-        let bundle = normalize(&files(&ndjson, Some(manifest))).unwrap();
+        let bundle = normalize(&files(&ndjson, Some(manifest)), Intake::test(&mut |_| {})).unwrap();
         assert_eq!(bundle.events.len(), 2);
         assert_eq!(bundle.stats.oversized_lines, 1);
 
@@ -226,13 +239,34 @@ mod tests {
     }
 
     #[test]
+    fn other_processes_events_are_handed_over_not_kept() {
+        let ndjson = [
+            br#"{"event_time":"2026-12-21T10:00:00.000Z","platform":"windows","category":"Process","event_id":1,"opcode":1,"fields":{"Image":"C:\\a.exe","ProcessId":"200","ParentProcessId":"100"}}"#.as_slice(),
+            br#"{"event_time":"2026-12-21T10:00:01.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\other","ProcessId":"300"}}"#,
+            br#"{"event_time":"2026-12-21T10:00:02.000Z","platform":"windows","category":"File","event_id":11,"opcode":64,"fields":{"TargetFilename":"C:\\mine","ProcessId":"200"}}"#,
+        ]
+        .join(&b'\n');
+        let mut outside = Vec::new();
+        let bundle = normalize(
+            &files(&ndjson, None),
+            Intake::test(&mut |e: &Event| outside.push((e.pid, e.seq))),
+        )
+        .unwrap();
+        let kept: Vec<_> = bundle.events.iter().map(|e| (e.pid, e.seq)).collect();
+        assert_eq!(kept, [(Some(200), 0), (Some(200), 2)]);
+        assert_eq!(outside, [(Some(300), 1)]);
+        assert_eq!(bundle.stats.dropped, 1);
+        assert_eq!(bundle.total_events(), 3);
+    }
+
+    #[test]
     fn missing_manifest_and_unclean_stop_are_reported() {
         let mut files = files(b"", None);
         files.insert(
             "malbox.json".into(),
             br#"{"collector":"rustinel","stop_outcome":"killed"}"#.to_vec(),
         );
-        let bundle = normalize(&files).unwrap();
+        let bundle = normalize(&files, Intake::test(&mut |_| {})).unwrap();
         let texts: Vec<_> = bundle
             .notes
             .iter()
@@ -257,7 +291,7 @@ mod tests {
             "malbox.json".into(),
             br#"{"collector":"rustinel","stop_outcome":"failed"}"#.to_vec(),
         );
-        let bundle = normalize(&files).unwrap();
+        let bundle = normalize(&files, Intake::test(&mut |_| {})).unwrap();
         assert!(bundle.notes.iter().all(|n| n.level != CalloutLevel::Error));
         assert!(bundle.notes.iter().any(|n| n.level == CalloutLevel::Warn
             && n.text == "monitor finish failed: recording may be incomplete"));
@@ -266,7 +300,7 @@ mod tests {
     #[test]
     fn incomplete_recording_reports_losses() {
         let manifest = r#"{"status":"incomplete","events":{"lost":7,"source_lost":3}}"#;
-        let bundle = normalize(&files(b"", Some(manifest))).unwrap();
+        let bundle = normalize(&files(b"", Some(manifest)), Intake::test(&mut |_| {})).unwrap();
         assert_eq!(bundle.stats.lost, Some(7));
         assert!(bundle.notes.iter().any(|n| n.level == CalloutLevel::Warn
             && n.text.contains("7 events lost")
