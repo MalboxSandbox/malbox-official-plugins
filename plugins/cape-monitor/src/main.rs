@@ -76,6 +76,8 @@ const MIB: u64 = 1024 * 1024;
 // remaining upload fields (4093 rows), and 3 MiB for the overview.
 // The resultserver already bounds the PID list by its stream limit.
 const SUMMARY_PATH_BYTES: usize = 4 << 20;
+/// Bytes of `analysis.log` pushed as a job log: its tail.
+const ANALYSIS_LOG_MAX_BYTES: u64 = 4 << 20;
 const SUMMARY_DETAIL_BYTES: usize = 64 << 10;
 
 /// Plugin parameters; defaults match `plugin.toml`.
@@ -580,8 +582,14 @@ impl Run {
         self.results_server.stop(DRAIN);
 
         ctx.progress(0.5, "pushing CAPE uploads")?;
+        let mut budget = OutputBudget::new(ctx.task().remaining_bytes());
+        let analysis_log = self.results.join("analysis.log");
+        let log_bytes = resultserver::store::file_size(&analysis_log)?
+            .unwrap_or(0)
+            .min(ANALYSIS_LOG_MAX_BYTES);
+        let push_analysis_log = log_bytes > 0 && budget.take(log_bytes);
         let mut plan = UploadPlan::new(
-            OutputBudget::new(ctx.task().remaining_bytes()),
+            budget,
             mib(self.settings.max_bundle_mb),
             bundle::outputs(&self.results, self.settings.analyze_procdumps)?,
             self.results_server.uploads(),
@@ -610,7 +618,7 @@ impl Run {
                 ctx,
                 "cape/logs",
                 &bundle_path,
-                ArtifactRelation::Output,
+                ArtifactRelation::Telemetry,
                 true,
             )?
         } else {
@@ -625,7 +633,7 @@ impl Run {
         // capemon works from inside the sample's processes: other collectors
         // see its files there as the sample's.
         let mut tool_paths = vec![self.analyzer_dir.path().display().to_string()];
-        tool_paths.extend(analyzer::results_root(&self.results.join("analysis.log")));
+        tool_paths.extend(analyzer::results_root(&analysis_log));
         ctx.shared_put(TOOL_PATHS_KEY, json!(tool_paths))?;
         let outcome = Outcome {
             status: final_status.status,
@@ -645,7 +653,15 @@ impl Run {
         ctx.results()
             .push(build_report(&outcome, &self.roots, &stop.reason).into_plugin_result()?)?;
         ctx.results()
-            .push(PluginResult::json("cape_status", &outcome)?)?;
+            .push_log(PluginResult::json("cape_status", &outcome)?)?;
+        if push_analysis_log {
+            match analyzer::tail_bytes(&analysis_log, log_bytes) {
+                Ok(tail) => ctx
+                    .results()
+                    .push_log(PluginResult::bytes("analysis.log", tail))?,
+                Err(e) => warn!(error = %e, "cannot read analysis.log"),
+            }
+        }
 
         Ok(StoredFiles {
             _server: self.results_server,
@@ -956,10 +972,6 @@ fn build_report(outcome: &Outcome, roots: &[Root], stop_reason: &str) -> Report 
     let mut report = ReportBuilder::new("cape-monitor", env!("CARGO_PKG_VERSION"))
         .display_name("CAPE Monitor")
         .summary(summary)
-        .artifact(
-            ArtifactRef::new("cape_status", "cape-status")
-                .description("Analyzer status, counters and pushed uploads as JSON"),
-        )
         .section("overview", "Overview", |s| {
             let mut s = s.kv(overview);
             if outcome.status != "complete" {
@@ -1217,7 +1229,10 @@ mod tests {
                 .filter(|m| matches!(m.kind, ResultKind::Result));
             let logs = messages.next().expect("bundle");
             assert_eq!(logs.result_name, "cape/logs");
-            assert_eq!(logs.artifact.expect("bundle meta").analyze, slots > 0);
+            assert!(!logs.log);
+            let meta = logs.artifact.expect("bundle meta");
+            assert_eq!(meta.relation, ArtifactRelation::Telemetry);
+            assert_eq!(meta.analyze, slots > 0);
             let payload = messages.next().expect("payload");
             assert_eq!(payload.result_name, "cape/files/b");
             assert_eq!(payload.artifact.expect("payload meta").analyze, slots > 1);
@@ -1239,6 +1254,7 @@ mod tests {
             );
             let status = messages.next().expect("status");
             assert_eq!(status.result_name, "cape_status");
+            assert!(status.log);
             let status: serde_json::Value =
                 serde_json::from_slice(&status.data).expect("status JSON");
             assert_eq!(status["skipped_uploads"], 1);

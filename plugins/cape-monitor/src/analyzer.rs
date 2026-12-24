@@ -160,17 +160,19 @@ pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// The last `max` bytes of `path`, as text.
 pub fn tail(path: &Path, max: u64) -> String {
-    let read = || -> io::Result<Vec<u8>> {
-        let mut file = crate::bundle::open_regular(path)?;
-        let start = file.metadata()?.len().saturating_sub(max);
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        file.take(max).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    String::from_utf8_lossy(&read().unwrap_or_default())
+    String::from_utf8_lossy(&tail_bytes(path, max).unwrap_or_default())
         .trim()
         .to_owned()
+}
+
+/// The last `max` bytes of `path`, unchanged: never more than `max`.
+pub fn tail_bytes(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let mut file = crate::bundle::open_regular(path)?;
+    let start = file.metadata()?.len().saturating_sub(max);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// What the analyzer logs once it picked its random results directory,
@@ -290,6 +292,16 @@ mod tests {
         assert_eq!(tail(&path, 0), "");
         fs::write(&path, b"short").expect("short log");
         assert_eq!(tail(&path, 2000), "short");
+    }
+
+    #[test]
+    fn tail_bytes_never_exceeds_the_limit() {
+        let path = tempfile::NamedTempFile::new()
+            .expect("log")
+            .into_temp_path();
+        // Invalid UTF-8 grows when decoded lossily; raw bytes must not.
+        fs::write(&path, [b'a', 0xff, 0xfe, 0xc3]).expect("write log");
+        assert_eq!(tail_bytes(&path, 3).expect("tail"), [0xff, 0xfe, 0xc3]);
     }
 
     #[test]

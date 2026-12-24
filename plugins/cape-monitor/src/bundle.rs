@@ -1,9 +1,10 @@
 //! The `cape/logs` bundle and the artifacts pushed beside it.
 //!
 //! Bundle bytes: [`MAGIC`] followed by a gzip-compressed tar holding
-//! `malbox.json`, `analysis.conf`, the analyzer's log, `files.json` and the
-//! collected logs. Bodies of uploaded files, payloads and dumps are pushed as
-//! their own artifacts (see [`outputs`]) and left out.
+//! `malbox.json`, `analysis.conf`, `files.json` and the collected logs. The
+//! analyzer's `analysis.log` is not archived: it is pushed as a job log.
+//! Bodies of uploaded files, payloads and dumps are pushed as their own
+//! artifacts (see [`outputs`]) and left out.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -20,7 +21,7 @@ pub(crate) use store::open_regular;
 pub const MAGIC: &[u8; 8] = b"MBXCAPE\x01";
 
 /// Top-level files of the results directory put in the bundle.
-const FILES: [&str; 2] = ["analysis.log", "files.json"];
+const FILES: [&str; 1] = ["files.json"];
 /// All other upload directories belong in the bundle.
 const ARTIFACTS: [(&str, ArtifactRelation); 4] = [
     ("files", ArtifactRelation::Dropped),
@@ -200,7 +201,6 @@ mod tests {
             [
                 "malbox.json",
                 "analysis.conf",
-                "analysis.log",
                 "files.json",
                 "logs/1234.bson",
                 "aux/js_console/a.json",
@@ -220,7 +220,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = fixture();
         let results = dir.path().join("results");
-        let log = results.join("analysis.log");
+        let log = results.join("files.json");
         fs::remove_file(&log).expect("remove");
         symlink(dir.path().join("analysis.conf"), log).expect("redirect");
         assert!(build(&dir.path().join("out"), b"{}", None, &results).is_err());

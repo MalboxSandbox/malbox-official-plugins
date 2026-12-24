@@ -5,7 +5,7 @@ description = "CAPEv2 analyzer and capemon attached to the sample: API calls, un
 authors = ["Malbox Team"]
 type = "guest"
 # Quiet build preset builds carry no info record; the API comes from here.
-api = "3.3"
+api = "3.5"
 
 [build]
 platforms = ["windows-x64"]
@@ -152,9 +152,3 @@ description = "Analyzer status, monitored processes and upload counters"
 user_visible = true
 display_name = "CAPE Monitor"
 render = "report"
-
-[results.cape_status]
-description = "Analyzer status, monitored pids, upload counters and pushed artifacts"
-user_visible = true
-display_name = "CAPE Status"
-render = "json"
