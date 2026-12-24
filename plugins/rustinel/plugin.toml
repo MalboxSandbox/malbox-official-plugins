@@ -5,7 +5,7 @@ description = "Records the detonation's ETW telemetry with Rustinel's capture mo
 authors = ["Malbox Team"]
 type = "guest"
 # Quiet build preset builds carry no info record; the API comes from here.
-api = "3.3"
+api = "3.5"
 
 [build]
 platforms = ["windows-x64"]
@@ -54,9 +54,3 @@ description = "Capture status of the Rustinel recording"
 user_visible = true
 display_name = "Rustinel Capture"
 render = "report"
-
-[results.capture_status]
-description = "Recording counters, stop outcome and bundle size"
-user_visible = true
-display_name = "Capture Status"
-render = "json"

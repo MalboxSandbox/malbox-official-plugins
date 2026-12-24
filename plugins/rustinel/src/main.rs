@@ -341,7 +341,7 @@ impl RustinelCapture {
                 match ctx.results().push_artifact(
                     BUNDLE_NAME,
                     ArtifactSource::File(bundle_path),
-                    ArtifactOpts::new(ArtifactRelation::Output)
+                    ArtifactOpts::new(ArtifactRelation::Telemetry)
                         .analyze(true)
                         .allow_dynamic_recursion(false),
                 ) {
@@ -694,7 +694,7 @@ fn push_results(ctx: &Context, status: &CaptureStatus) -> Result<()> {
     ctx.results()
         .push(build_report(status).into_plugin_result()?)?;
     ctx.results()
-        .push(PluginResult::json("capture_status", status)?)?;
+        .push_log(PluginResult::json("capture_status", status)?)?;
     Ok(())
 }
 
@@ -746,10 +746,6 @@ fn build_report(status: &CaptureStatus) -> Report {
     ReportBuilder::new("rustinel", env!("CARGO_PKG_VERSION"))
         .display_name("Rustinel Capture")
         .summary(summary)
-        .artifact(
-            ArtifactRef::new("capture_status", "capture-status")
-                .description("Recording counters as JSON"),
-        )
         .section("overview", "Overview", |mut s| {
             s = s.kv(pairs);
             if status.status.as_deref() != Some("complete")
