@@ -331,6 +331,10 @@ impl Run {
         let work = tempfile::Builder::new().prefix("mbx-").tempdir()?;
         let results = work.path().join("results");
         fs::create_dir(&results)?;
+        // Verbatim (`\\?\`) on Windows: CAPE's upload directories include
+        // `aux`, a DOS device name that plain Win32 paths cannot create
+        // (ERROR_DIRECTORY) or read back.
+        let results = fs::canonicalize(&results)?;
         // Use an exclusively created directory: on errors never remove an
         // existing tree, and clean up partial copies as well as failed launches.
         let analyzer_dir = tempfile::Builder::new()
