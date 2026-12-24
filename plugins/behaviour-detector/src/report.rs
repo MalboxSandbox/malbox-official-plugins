@@ -158,7 +158,7 @@ fn build(a: &Analysis<'_>) -> Report {
                     col("rule", "Rule", "string"),
                     col("level", "Level", "string"),
                     col("source", "Source", "string"),
-                    col("pid", "PID", "number"),
+                    col("pid", "PID", "mono"),
                     col("first_seen", "First seen", "datetime"),
                     col("count", "Count", "number"),
                     col("attack", "ATT&CK", "string"),
@@ -181,8 +181,8 @@ fn build(a: &Analysis<'_>) -> Report {
                     [
                         col("kind", "Kind", "string"),
                         col("destination", "Destination", "mono"),
-                        col("port", "Port", "number"),
-                        col("pid", "PID", "number"),
+                        col("port", "Port", "mono"),
+                        col("pid", "PID", "mono"),
                         col("image", "Process", "mono"),
                         col("first_seen", "First seen", "datetime"),
                         col("count", "Count", "number"),
@@ -202,7 +202,7 @@ fn build(a: &Analysis<'_>) -> Report {
             s.topic("filesystem").table(
                 [
                     col("time", "Time", "datetime"),
-                    col("pid", "PID", "number"),
+                    col("pid", "PID", "mono"),
                     col("image", "Process", "mono"),
                     col("path", "Path", "mono"),
                 ],
@@ -220,7 +220,7 @@ fn build(a: &Analysis<'_>) -> Report {
             s.topic("registry").table(
                 [
                     col("time", "Time", "datetime"),
-                    col("pid", "PID", "number"),
+                    col("pid", "PID", "mono"),
                     col("image", "Process", "mono"),
                     col("key", "Key", "mono"),
                     col("details", "Data", "mono"),
@@ -237,7 +237,7 @@ fn build(a: &Analysis<'_>) -> Report {
                     [
                         col("api", "API", "mono"),
                         col("count", "Count", "number"),
-                        col("pid", "First PID", "number"),
+                        col("pid", "First PID", "mono"),
                     ],
                     calls,
                 )
@@ -262,7 +262,7 @@ fn build(a: &Analysis<'_>) -> Report {
                     [
                         col("rule", "Rule", "string"),
                         col("level", "Level", "string"),
-                        col("pid", "First PID", "number"),
+                        col("pid", "First PID", "mono"),
                         col("first_seen", "First seen", "datetime"),
                         col("count", "Count", "number"),
                         col("attack", "ATT&CK", "string"),

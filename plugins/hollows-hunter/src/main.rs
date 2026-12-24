@@ -804,7 +804,7 @@ fn build_report(
         report = report.section("suspicious", "Suspicious processes", |s| {
             s.table(
                 [
-                    column("pid", "PID", "number"),
+                    column("pid", "PID", "mono"),
                     column("name", "Name", "string"),
                     column("image", "Image", "mono"),
                     column("implanted_pe", "Implanted PE", "number"),
