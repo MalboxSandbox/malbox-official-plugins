@@ -332,16 +332,19 @@ impl Tools {
         self.instance.remove();
     }
 
-    /// Run every tool accepting the task's artifact and push one combined
-    /// report.
+    /// Run every tool accepting the task's artifact and left on by the
+    /// task's parameters, and push one combined report.
     pub(crate) fn process(&self, ctx: &Context) -> Result<()> {
         let Some(artifact) = ctx.task().artifact() else {
             return Ok(());
         };
+        let params = ctx.task().params();
         let matching: Vec<&ToolRt> = self
             .enabled
             .iter()
-            .filter(|rt| rt.tool.matches(&artifact.artifact_type))
+            .filter(|rt| {
+                tool_wanted(&params, &rt.tool.name) && rt.tool.matches(&artifact.artifact_type)
+            })
             .collect();
         if matching.is_empty() {
             return Ok(());
@@ -722,6 +725,13 @@ impl Tools {
             reason = watchdog => Err(RunFailure::teardown(reason)),
         }
     }
+}
+
+/// Whether the task's parameters leave tool `name` on: its toggle in
+/// `plugin.toml` set to `false` turns it off, and a tool without a toggle
+/// always runs.
+fn tool_wanted(params: &serde_json::Map<String, serde_json::Value>, name: &str) -> bool {
+    params.get(name).and_then(serde_json::Value::as_bool) != Some(false)
 }
 
 fn into_tool_run(name: String, run: RunResult) -> ToolRun {

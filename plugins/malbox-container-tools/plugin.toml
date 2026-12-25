@@ -16,3 +16,101 @@ accepts = ".*"
 timeout = 1800
 # Tool files, images and datasets are not part of the cache key.
 cacheable = false
+
+# One toggle per shipped tool, named after its tool file: `false` skips the
+# tool for the task. Tools without a toggle (tool files added by the operator)
+# always run. Removing a tool file disables it for every task.
+[parameters.capa]
+type = "bool"
+default = true
+description = "capa: capabilities of Windows and Linux executables, mapped to ATT&CK and MBC"
+
+[parameters.clamav]
+type = "bool"
+default = true
+description = "ClamAV: antivirus signatures and heuristics on every file"
+
+[parameters.de4dot]
+type = "bool"
+default = true
+description = "de4dot: removes known .NET obfuscators and passes the cleaned assembly on for analysis"
+
+[parameters.die]
+type = "bool"
+default = true
+description = "Detect It Easy: compiler, packer, installer and protector of executables, archives and unknown files"
+
+[parameters.dotnet]
+type = "bool"
+default = true
+description = ".NET metadata: references, P/Invoke, notable framework calls, strings and resources, plus ILSpy's decompiled C#"
+
+[parameters.elf]
+type = "bool"
+default = true
+description = "ELF: headers, sections, segments, symbols and dynamic dependencies of Linux executables"
+
+[parameters.email]
+type = "bool"
+default = true
+description = "Email: headers, received hops, authentication results, links and attachments"
+
+[parameters.exiftool]
+type = "bool"
+default = true
+description = "ExifTool: file metadata of every file"
+
+[parameters.floss]
+type = "bool"
+default = true
+description = "FLOSS: static, stack, tight and decoded strings of Windows executables"
+
+[parameters.lnk]
+type = "bool"
+default = true
+description = "LNK: target, arguments, tracker data and appended data of Windows shortcuts"
+
+[parameters.oletools]
+type = "bool"
+default = true
+description = "oletools: macros, embedded objects and suspicious keywords of Office documents"
+
+[parameters.pdf]
+type = "bool"
+default = true
+description = "PDF: suspicious keywords, scripts, embedded files and XFA forms"
+
+[parameters.pe]
+type = "bool"
+default = true
+description = "PE: headers, sections, imports, exports, resources and signatures of Windows executables"
+
+[parameters.refinery]
+type = "bool"
+default = true
+description = "Binary Refinery: deobfuscates PowerShell, JavaScript, VBScript, batch and HTML scripts without running them"
+
+[parameters.speakeasy]
+type = "bool"
+default = true
+description = "Speakeasy: emulates native Windows executables and reports API calls, network activity and unpacked code"
+
+[parameters.suricata]
+type = "bool"
+default = true
+description = "Suricata: ET Open alerts and DNS, HTTP and TLS records of packet captures"
+
+[parameters.upx]
+type = "bool"
+default = true
+description = "UPX: unpacks UPX-packed executables and passes the result on for analysis"
+
+[parameters.yara]
+type = "bool"
+default = true
+description = "YARA: signature-base and YARA Forge core rules on every file"
+
+[parameters.zeek]
+type = "bool"
+default = true
+description = "Zeek: connection, DNS, HTTP, TLS and file logs of packet captures"

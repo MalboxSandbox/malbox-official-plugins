@@ -340,6 +340,44 @@ fn shipped_tool_files_are_valid() {
 }
 
 #[test]
+fn every_shipped_tool_has_a_toggle() {
+    let manifest = malbox_plugin_core::manifest::parse_manifest(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plugin.toml"
+    )))
+    .expect("plugin.toml is a valid manifest");
+    let tools = load_tools(tools_dir(), &Settings::default());
+    let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let toggles: Vec<&str> = manifest.parameters.keys().map(String::as_str).collect();
+    assert_eq!(toggles, tool_names, "one parameter per shipped tool");
+    for (name, p) in &manifest.parameters {
+        assert_eq!(
+            p.kind,
+            malbox_plugin_core::manifest::ParameterKind::Bool,
+            "{name} is a toggle"
+        );
+        assert_eq!(p.default.as_bool(), Some(true), "{name} is on by default");
+        assert_eq!(
+            p.scope,
+            malbox_plugin_core::manifest::ParameterScope::Task,
+            "{name} can be set per submission"
+        );
+    }
+}
+
+#[test]
+fn tool_toggles_turn_off_only_tools_set_to_false() {
+    let params = json!({"yara": false, "pe": true});
+    let params = params.as_object().expect("an object");
+    assert!(!crate::tool_wanted(params, "yara"));
+    assert!(crate::tool_wanted(params, "pe"));
+    assert!(
+        crate::tool_wanted(params, "custom"),
+        "a tool without a toggle runs"
+    );
+}
+
+#[test]
 fn shipped_tools_route_by_artifact_type() {
     let tools = load_tools(tools_dir(), &Settings::default());
     let routed = |kind: &str| -> Vec<&str> {

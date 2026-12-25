@@ -33,3 +33,5 @@ tracing = "0.1"
 
 [dev-dependencies]
 malbox-plugin-sdk = { git = "https://github.com/MalboxSandbox/malbox", branch = "dev", features = ["host", "testkit"] }
+# Tests check plugin.toml with the daemon's manifest parser.
+malbox-plugin-core = { git = "https://github.com/MalboxSandbox/malbox", branch = "dev", features = ["manifest"] }

@@ -180,10 +180,21 @@ impl Output {
 
 /// Run one task on `sample` with artifact type `kind`.
 fn run(tools: &Tools, sample: &Path, kind: &str) -> malbox::Result<Output> {
+    run_with_params(tools, sample, kind, "{}")
+}
+
+/// [`run`] with the task's resolved parameters, as JSON.
+fn run_with_params(
+    tools: &Tools,
+    sample: &Path,
+    kind: &str,
+    params: &str,
+) -> malbox::Result<Output> {
     let config: HashMap<String, String> = [
         ("malbox.artifact_id", "1"),
         ("malbox.artifact_type", kind),
         ("malbox.artifact_name", "sample.bin"),
+        ("malbox.params", params),
     ]
     .iter()
     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -221,6 +232,37 @@ output = { format = "report" }
     let output = run(&tools.0, &sample, "executable/linux/elf").expect("task succeeds");
     assert_eq!(output.report()["summary"], "size: 1234");
     assert!(machines(&tools.0).is_empty(), "the task container is gone");
+}
+
+#[test]
+fn toggled_off_tools_are_skipped() {
+    if !enabled() {
+        return;
+    }
+    let cat = tool_file("command = [\"cat\", \"{sample}\"]\noutput = { format = \"text\" }\n");
+    let env = Env::new("", &[("a", &cat), ("b", &cat)]);
+    let tools = env.start();
+    let sample = env.sample("s.bin", b"x");
+    let kind = "executable/linux/elf";
+
+    let output = run_with_params(&tools.0, &sample, kind, r#"{"a": false, "b": true}"#)
+        .expect("task succeeds");
+    let report = output.report();
+    let ids: Vec<&str> = report["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .map(|s| s["id"].as_str().expect("section id"))
+        .collect();
+    assert_eq!(ids, ["b"], "only the tool left on ran");
+
+    let output = run_with_params(&tools.0, &sample, kind, r#"{"a": false, "b": false}"#)
+        .expect("task succeeds");
+    assert_eq!(
+        output.messages.len(),
+        0,
+        "no tool ran, so nothing is pushed"
+    );
 }
 
 #[test]
