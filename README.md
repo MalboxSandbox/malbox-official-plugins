@@ -14,6 +14,7 @@ The plugins maintained by the Malbox team, listed in the
 | [`hollows-hunter`](plugins/hollows-hunter) | guest (Rust, Windows) | Dumps unpacked and injected payloads of the sample's processes with HollowsHunter |
 | [`cape-monitor`](plugins/cape-monitor) | guest (Rust, Windows) | Injects CAPEv2's capemon into the sample and collects its API logs, payloads and dropped files |
 | [`behaviour-detector`](plugins/behaviour-detector) | host (Rust) | Runs SigmaHQ and Malbox sequence rules over `rustinel` and `cape-monitor` recordings |
+| [`malbox-container-tools`](plugins/malbox-container-tools) | host (Rust) | Runs static analysis tools (capa, YARA, ClamAV, FLOSS, Speakeasy, de4dot and 13 more) in locked-down rootless Podman containers |
 
 Install them with `malbox daemon plugin install <name>`, or from the web
 marketplace.
@@ -36,6 +37,13 @@ them into its `assets/` directory; nothing needs to be fetched by hand. Their
 guest prerequisites are installed by the `rustinel-guest.yml` and
 `cape-guest.yml` playbooks in `MalboxSandbox/malbox`. `cape-monitor` ships
 CAPEv2's analyzer and capemon, which are GPL-3.0 licensed.
+
+`malbox-container-tools` runs each tool from a local image: build them with
+`plugins/malbox-container-tools/images/<tool>/build-image.sh`, and copy
+`tool-configs/` to `<directory of malbox.toml>/tools/`. Each shipped tool has
+a parameter of the same name, on by default; set it to `false` in a
+submission's options, or with `--param malbox-container-tools.<tool>=false`,
+to skip that tool.
 
 ## Building locally
 
