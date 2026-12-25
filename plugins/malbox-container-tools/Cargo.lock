@@ -130,11 +130,11 @@ dependencies = [
 
 [[package]]
 name = "bollard"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbe8358268799ebb3e4df23cb9d47f4c72bbc4f5247e2fa6a1bf7b6c0baea220"
+checksum = "15e55379e4474f36e3dae9b8521923f1ccdb14c54c473d373d8232bff36b4e55"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bollard-stubs",
  "bytes",
  "futures-core",
@@ -147,6 +147,7 @@ dependencies = [
  "hyper-util",
  "hyperlocal",
  "log",
+ "percent-encoding",
  "pin-project-lite",
  "serde",
  "serde_derive",
@@ -157,14 +158,13 @@ dependencies = [
  "tokio-util",
  "tower-service",
  "url",
- "winapi",
 ]
 
 [[package]]
 name = "bollard-stubs"
-version = "1.53.1-rc.29.3.1"
+version = "1.57.0-rc.29.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce412eb6f7096743011dc3cb5c674caeb24ced61d8c498fe07cf7998a4fea889"
+checksum = "4edd6528266409ad65492caf727ef923b58159296bbae0d95907a978d418b102"
 dependencies = [
  "serde",
  "serde_json",
@@ -484,7 +484,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1504,7 +1504,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "malbox-config"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "directories",
  "malbox-plugin-core",
@@ -1549,7 +1549,7 @@ dependencies = [
 [[package]]
 name = "malbox-guest"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "libc",
  "serde",
@@ -1561,7 +1561,7 @@ dependencies = [
 [[package]]
 name = "malbox-machinery"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "async-trait",
  "inventory",
@@ -1574,7 +1574,7 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-core"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "globset",
  "regex",
@@ -1590,7 +1590,7 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-macros"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "malbox-plugin-core",
  "proc-macro2",
@@ -1601,7 +1601,7 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "hex",
  "malbox-guest",
@@ -1620,7 +1620,7 @@ dependencies = [
 [[package]]
 name = "malbox-plugin-transport"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "iceoryx2",
  "malbox-guest",
@@ -1634,7 +1634,7 @@ dependencies = [
 [[package]]
 name = "malbox-provider-container"
 version = "0.1.0"
-source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#c157128ba0273f2cedae19572e3c1d941645d0a5"
+source = "git+https://github.com/MalboxSandbox/malbox?branch=dev#e8c3f080a25288b76dd295ace80c9f3de6cd750f"
 dependencies = [
  "async-trait",
  "bollard",
@@ -1901,7 +1901,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2076,7 +2076,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2133,7 +2133,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2495,7 +2495,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2961,35 +2961,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "winapi"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
-dependencies = [
- "winapi-i686-pc-windows-gnu",
- "winapi-x86_64-pc-windows-gnu",
-]
-
-[[package]]
-name = "winapi-i686-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
-
-[[package]]
-name = "winapi-x86_64-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows-core"
