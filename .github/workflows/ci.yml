@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plugin: [file-info, yara-scanner, exec-checker, urlhaus, config-extractor, rustinel, hollows-hunter, cape-monitor, behaviour-detector]
+        plugin: [file-info, yara-scanner, exec-checker, urlhaus, config-extractor, rustinel, hollows-hunter, cape-monitor, behaviour-detector, malbox-container-tools]
     steps:
       - uses: actions/checkout@v7
 
