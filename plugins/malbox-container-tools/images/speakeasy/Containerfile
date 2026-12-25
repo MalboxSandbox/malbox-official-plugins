@@ -1,0 +1,27 @@
+# Speakeasy (Mandiant Windows emulator) for malbox-container-tools. Build with ./build-image.sh.
+FROM docker.io/library/python:3.12-slim-bookworm
+
+ARG SPEAKEASY_VERSION=2.2.0
+
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Every package is pinned; --no-deps keeps pip from pulling anything unpinned.
+RUN pip install --no-cache-dir --no-deps \
+      "speakeasy-emulator==${SPEAKEASY_VERSION}" \
+      unicorn==2.1.4 \
+      capstone==5.0.9 \
+      pefile==2024.8.26 \
+      lznt1==0.2 \
+      pycryptodome==4.8.0 \
+      pydantic==2.14.4 \
+      pydantic_core==2.50.5 \
+      annotated-types==0.8.0 \
+      typing-inspection==0.4.5 \
+      typing_extensions==4.16.0 \
+      rich==15.0.0 \
+      markdown-it-py==4.4.0 \
+      mdurl==0.1.2 \
+      Pygments==2.21.1 \
+ && pip check
+
+COPY --chmod=0755 speakeasy-run.py /usr/local/bin/speakeasy-run

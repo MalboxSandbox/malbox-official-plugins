@@ -1,0 +1,13 @@
+image = "localhost/malbox-tool-lnk:1.7.0"
+accepts = "shortcut/windows"
+# lnk-report (images/lnk/lnk-report.py) parses the shortcut with LnkParse3: target, arguments,
+# icon, window style, the machine name and MAC addresses of the link tracker, volume and
+# share, and the target's timestamps. It writes the command line (when the shortcut has
+# arguments) and any data appended after the shortcut to {out}/extracted, which malbox
+# re-analyses: the script tools then deobfuscate the arguments.
+command = ["lnk-report", "{sample}", "{out}"]
+output = { from = "stdout", format = "json", filter = "lnk.jq" }
+artifacts = "{out}/extracted"
+# A shortcut parses in well under a second.
+timeout_secs = 120
+memory_mb = 256

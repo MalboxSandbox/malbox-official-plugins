@@ -1,0 +1,14 @@
+# LnkParse3 (Windows shortcut parser) for malbox-container-tools. Build with ./build-image.sh.
+FROM docker.io/library/python:3.12-slim-bookworm
+
+ARG LNKPARSE3_VERSION=1.7.0
+
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Every package is pinned; --no-deps keeps pip from pulling anything unpinned.
+RUN pip install --no-cache-dir --no-deps \
+      "LnkParse3==${LNKPARSE3_VERSION}" \
+      PyYAML==6.0.5 \
+ && pip check
+
+COPY --chmod=0755 lnk-report.py /usr/local/bin/lnk-report

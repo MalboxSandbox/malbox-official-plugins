@@ -1,0 +1,15 @@
+image = "localhost/malbox-tool-dotnet:11.3.0.10298-3.12.0"
+accepts = "executable/windows/dotnet"
+# de4dot-run (images/dotnet/de4dot-run.py) detects the obfuscator with G DATA's de4dotEx and,
+# when it knows it, removes it: control flow, names, and strings with the static decrypter.
+# The options that run the assembly's own code (--strtyp delegate/emulate,
+# --unsafe-code-execution) are never used. The cleaned assembly goes to {out}/deobfuscated,
+# which malbox re-analyses.
+command = ["de4dot-run", "{sample}", "{out}"]
+output = { from = "stdout", format = "json", filter = "de4dot.jq" }
+artifacts = "{out}/deobfuscated"
+# The cleaned assembly is the input with its obfuscation removed.
+artifact_relation = "unpacked"
+# de4dot is stopped after 600 s per run inside de4dot-run.
+timeout_secs = 1300
+memory_mb = 2048

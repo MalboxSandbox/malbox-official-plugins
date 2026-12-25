@@ -1,0 +1,15 @@
+image = "localhost/malbox-tool-refinery:0.11.3"
+# Scripts and the documents that carry them (HTML, HTA, HTML components, WSF, WSC).
+accepts = "code/(powershell|javascript|js|vbs|vbe|vba|batch|html|hta|html/component|wsf|wsc)"
+# script-deob (images/refinery/script-deob.py) deobfuscates the script with Binary Refinery's AST
+# deobfuscators (dps1, djs, dvba) or its batch emulator, without running it, and decodes encoded
+# layers (-EncodedCommand, base64, hex, byte and character-code arrays, Script Encoder, gzip and
+# zlib) up to 8 levels deep. {type} picks the language. Script layers and decoded payloads go to
+# {out}/layers, which malbox re-analyses.
+command = ["script-deob", "{type}", "{sample}", "{out}"]
+output = { from = "stdout", format = "json", filter = "refinery.jq" }
+artifacts = "{out}/layers"
+# Every file is a decoded or deobfuscated form of the script.
+artifact_relation = "unpacked"
+# Each Binary Refinery unit is stopped after 60 s; a script takes seconds.
+timeout_secs = 600

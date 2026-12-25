@@ -1,0 +1,16 @@
+image = "localhost/malbox-tool-clamav:1.5.5"
+accepts = ".*"
+# clamd loads the signature databases once and serves every task: it runs in a
+# persistent container, started with the plugin instance and restarted when it dies.
+lifetime = "persistent"
+server = ["clamd", "--foreground", "--config-file=/etc/malbox/clamd.conf"]
+# Loading the databases (~3.6 million signatures) took 9 s; slow disks take longer.
+ready = { command = ["clamav-scan", "--ping"], timeout_secs = 300 }
+# clamav-scan (images/clamav/clamav-scan.py) asks clamd for every matching
+# signature (ALLMATCHSCAN), including those of files inside archives and documents.
+# Scan limits and PUA detection are set in images/clamav/clamd.conf.
+command = ["clamav-scan", "{sample}"]
+output = { from = "stdout", format = "json", filter = "clamav.jq" }
+timeout_secs = 900
+# clamd peaked at ~975 MiB with the databases loaded.
+memory_mb = 2048

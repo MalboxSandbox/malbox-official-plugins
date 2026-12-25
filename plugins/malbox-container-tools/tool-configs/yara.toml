@@ -1,0 +1,26 @@
+image = "localhost/malbox-tool-yara:1.25.0"
+accepts = ".*"
+# Two rule sets: signature-base, and YARA Forge's `core` package (rules from 45+
+# public repositories that passed YARA Forge's quality, score and age checks).
+# Every rule file is compiled in its own namespace (`<set>:<path>`); files that
+# do not compile are skipped and reported. YARA Forge repackages signature-base
+# rules under new names with the same `id`: such a second match is left out.
+# Matches: counting stops at 10000 per pattern and the first 25 per pattern are
+# detailed (64 data bytes each), see images/yara/yara-scan.py.
+command = ["yara-scan", "--timeout", "240", "--rules", "signature-base={data.rules}", "--rules", "yara-forge-core={data.forge}", "{sample}"]
+output = { from = "stdout", format = "json", filter = "yara.jq" }
+# Compiling both rule sets (~5900 + ~5100 rules) takes ~6 s and peaks at ~330 MiB;
+# scanning a 1.7 MB PE takes < 0.1 s. The scan itself times out after 240 s.
+timeout_secs = 300
+memory_mb = 512
+
+[data.rules]
+url = "https://github.com/Neo23x0/signature-base/archive/a09dc48ba4078e10d725169e860ef6a7fa598d79.tar.gz"
+sha256 = "f443a17174101f92c8f88a8923918a2c78bfe31d9ca502cc96d82cf53dda79d5"
+
+# YARA Forge publishes a release a week; update by pointing at a newer release
+# and its sha256. The zip is read as is by yara-scan.
+[data.forge]
+url = "https://github.com/YARAHQ/yara-forge/releases/download/20261220/yara-forge-rules-core.zip"
+sha256 = "00db238d1f9308d47faa636b66d8ba798a328c860c00de7213d41d929bca7163"
+archive = "none"

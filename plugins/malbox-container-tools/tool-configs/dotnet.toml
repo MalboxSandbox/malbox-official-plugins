@@ -1,0 +1,13 @@
+image = "localhost/malbox-tool-dotnet:11.3.0.10298-3.12.0"
+accepts = "executable/windows/dotnet"
+# dotnet-report (images/dotnet/dotnet-report.py) reads the assembly's metadata with dnfile:
+# assembly and references, MVID and type library id, P/Invoke imports, the framework members
+# loaders and stealers use, user strings, resources and names that look obfuscated. ILSpy's
+# ilspycmd decompiles it to C#. The embedded resources and the decompiled source go to
+# {out}/extracted, which malbox re-analyses. Nothing from the assembly runs.
+command = ["dotnet-report", "{sample}", "{out}"]
+output = { from = "stdout", format = "json", filter = "dotnet.jq" }
+artifacts = "{out}/extracted"
+# ILSpy is stopped after 300 s inside dotnet-report; small assemblies take a few seconds.
+timeout_secs = 600
+memory_mb = 2048

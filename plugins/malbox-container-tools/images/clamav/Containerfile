@@ -1,0 +1,22 @@
+# ClamAV (clamd) with its signature databases baked in, for malbox-container-tools.
+# Build with ./build-image.sh. The databases are the ones freshclam fetched at
+# build time (clamd reports their version with each scan); refreshing them
+# means rebuilding the image, since the ClamAV databases are not versioned
+# downloads.
+FROM docker.io/clamav/clamav-debian:1.5.5_base
+
+ENV PYTHONDONTWRITEBYTECODE=1
+
+COPY clamd.conf /etc/malbox/clamd.conf
+COPY freshclam.conf /etc/malbox/freshclam.conf
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-minimal \
+ && rm -rf /var/lib/apt/lists/* \
+ && freshclam --config-file=/etc/malbox/freshclam.conf --stdout \
+ && chmod -R a+rX /var/lib/clamav /etc/malbox
+
+COPY --chmod=0755 clamav-scan.py /usr/local/bin/clamav-scan
+
+# The image's /init starts its own clamd and freshclam; malbox starts clamd itself.
+ENTRYPOINT []

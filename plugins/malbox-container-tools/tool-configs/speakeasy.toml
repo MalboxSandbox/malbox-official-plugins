@@ -1,0 +1,19 @@
+image = "localhost/malbox-tool-speakeasy:2.2.0"
+# Native Windows PEs. .NET assemblies need the CLR, which Speakeasy does not emulate.
+accepts = "executable/windows/(pe|pe32|pe64|dll32|dll64)"
+# speakeasy-run (images/speakeasy/speakeasy-run.py) emulates the entry point, TLS callbacks, DLL
+# exports and the threads and child processes the sample starts, in Speakeasy's modelled Windows
+# user mode: nothing runs natively and nothing leaves the container. It reports the API calls and
+# the file, registry, network, process and memory activity, and writes to {out}/recovered the files
+# the sample wrote, PE images found in memory it allocated or wrote into other processes, its own
+# image when it unpacked itself, and code it generated and ran; malbox re-analyses them.
+command = ["speakeasy-run", "{sample}", "{out}"]
+output = { from = "stdout", format = "json", filter = "speakeasy.jq" }
+artifacts = "{out}/recovered"
+# Memory images, the unpacked sample and generated code came out of the sample by emulating it;
+# the files below recovered/dropped are files the sample wrote.
+artifact_relation = "unpacked"
+artifact_relations = { dropped = "dropped" }
+# Speakeasy stops each run after 60 s and the whole emulation after 240 s (set in speakeasy-run).
+# A 7.7 MB Rust PE took 11 s and peaked at ~275 MiB; the default memory limit fits.
+timeout_secs = 360

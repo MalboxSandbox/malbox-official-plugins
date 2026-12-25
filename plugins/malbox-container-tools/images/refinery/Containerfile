@@ -1,0 +1,26 @@
+# Binary Refinery (script deobfuscation) for malbox-container-tools. Build with ./build-image.sh.
+FROM docker.io/library/python:3.12-slim-bookworm
+
+ARG REFINERY_VERSION=0.11.3
+
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Every package is pinned; --no-deps keeps pip from pulling anything unpinned.
+RUN pip install --no-cache-dir --no-deps \
+      "binary-refinery==${REFINERY_VERSION}" \
+      colorama==0.4.6 \
+      Cython==3.3.2 \
+      defusedxml==0.7.1 \
+      lief==0.17.6 \
+      msgpack==1.2.4 \
+      numpy==2.5.5 \
+      pure-magic-rs==0.6.2 \
+      pycryptodomex==3.24.2 \
+      pyperclip==1.11.0 \
+      setuptools==84.2.1 \
+      toml==0.10.2 \
+      packaging==26.4 \
+      wheel==0.48.0 \
+ && pip check
+
+COPY --chmod=0755 script-deob.py /usr/local/bin/script-deob
